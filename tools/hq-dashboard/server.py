@@ -19,6 +19,7 @@ import re
 from pathlib import Path
 import secrets
 import sqlite3
+import sys
 import threading
 import time
 from http.cookies import SimpleCookie
@@ -844,6 +845,10 @@ def main():
         p.error('First run port_tracker.py --backend pc.')
     # Acquire before opening journals: a duplicate start must not reset a live task.
     with load_tracker(a.workbook).workbook_lock(a.state/'server-instance'):
+        try:
+            agent_search.auth.repair_directory(agent_search.auth.credential_directory(ROOT))
+        except agent_search.auth.Stop as error:
+            print(error, file=sys.stderr)
         app = App(a.state, a.workbook, a.origin)
         print(f'HQ listening only on 127.0.0.1:{a.port}. Expected browser origin: {app.origin}',flush=True)
         server = BoundedHTTPServer(('127.0.0.1', a.port), handler(app))

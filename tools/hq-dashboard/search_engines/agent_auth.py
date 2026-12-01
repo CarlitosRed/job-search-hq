@@ -11,8 +11,9 @@ import os
 from pathlib import Path
 import re
 import secrets
+import subprocess
 from tempfile import NamedTemporaryFile
-from threading import Thread
+from threading import Lock, Thread
 import time
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -40,10 +41,76 @@ PLAN_ERROR = {
     'subscription_sharing_invalid_user': SIGN_IN,
 }
 MAX_BYTES = 8_000_000
+OPEN_ERROR = ('The search agent could not open its credential folder. '
+              'Open Settings once so the site can repair it.')
+REPAIR_ERROR = ('The search agent could not access its local credential store. '
+                'Open Settings once so the site can repair the folder.')
+_repair_lock = Lock()
 
 
 class Stop(ValueError):
     """A fixed, credential-safe message for the owner."""
+
+
+def credential_directory(root):
+    return Path(root) / 'work' / 'agent-auth'
+
+
+def _protected_dacl(directory):
+    import ctypes
+    from ctypes import wintypes
+
+    security = ctypes.WinDLL('advapi32', use_last_error=True)
+    get_info = security.GetNamedSecurityInfoW
+    get_info.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                         ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                         ctypes.POINTER(ctypes.c_void_p))
+    get_info.restype = wintypes.DWORD
+    get_control = security.GetSecurityDescriptorControl
+    get_control.argtypes = (ctypes.c_void_p, ctypes.POINTER(wintypes.WORD), wintypes.LPDWORD)
+    get_control.restype = wintypes.BOOL
+    free = ctypes.WinDLL('kernel32').LocalFree
+    free.argtypes = (ctypes.c_void_p,)
+    free.restype = ctypes.c_void_p
+
+    descriptor = ctypes.c_void_p()
+    se_file_object, dacl_security_information = 1, 4
+    status = get_info(str(directory), se_file_object, dacl_security_information,
+                      None, None, None, None, ctypes.byref(descriptor))
+    if status:
+        raise ctypes.WinError(status)
+    try:
+        control, revision = wintypes.WORD(), wintypes.DWORD()
+        if not get_control(descriptor, ctypes.byref(control), ctypes.byref(revision)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        se_dacl_protected = 0x1000
+        return bool(control.value & se_dacl_protected)
+    finally:
+        free(descriptor)
+
+
+def repair_directory(directory):
+    """Migrate a legacy Windows ACL using the parent folder's inheritance."""
+    if os.name != 'nt':
+        return
+    with _repair_lock:
+        try:
+            protected = _protected_dacl(directory)
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            raise Stop(OPEN_ERROR) from None
+        except OSError:
+            raise Stop(REPAIR_ERROR) from None
+        if protected:
+            icacls = os.path.expandvars(r'%SystemRoot%\System32\icacls.exe')
+            try:
+                result = subprocess.run([icacls, str(directory), '/reset', '/T', '/C', '/Q', '/L'],
+                                        shell=False, capture_output=True, timeout=30)
+            except (OSError, subprocess.SubprocessError):
+                raise Stop(REPAIR_ERROR) from None
+            if result.returncode or result.stderr:
+                raise Stop(REPAIR_ERROR)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -115,7 +182,8 @@ def bearer(token):
 
 @contextmanager
 def file_lock(path):
-    with path.open('a+b') as stream:
+    # The mode protects new lock files on POSIX. Windows files inherit their ACL.
+    with open(path, 'a+b', opener=lambda name, flags: os.open(name, flags, 0o600)) as stream:
         if os.name == 'nt':
             import msvcrt
             stream.seek(0)
@@ -209,7 +277,7 @@ def owner_filename(owner):
 class Store:
     def __init__(self, root, owner, *, http=None, clock=time.time):
         self.owner = owner
-        self.directory = Path(root) / 'work' / 'agent-auth'
+        self.directory = credential_directory(root)
         self.path = self.directory / (owner_filename(owner) + '.json')
         self.http = http or http_request
         self.clock = clock
@@ -218,15 +286,23 @@ class Store:
     def locked(self, path=None):
         path = path or self.path
         try:
-            self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if os.name == 'nt':
+                # On Windows, 0o700 protects the DACL and can lock out the owner.
+                self.directory.mkdir(parents=True, exist_ok=True)
+                repair_directory(self.directory)
+            else:
+                self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
             with file_lock(path.with_suffix('.lock')):
                 yield
+        except PermissionError:
+            raise Stop(OPEN_ERROR) from None
         except (OSError, ValueError) as error:
             if isinstance(error, Stop):
                 raise
             raise Stop('The search agent could not access its local credential store.') from None
 
     def read(self):
+        repair_directory(self.directory)
         try:
             data = json.loads(self.path.read_text(encoding='utf-8'))
             if not isinstance(data, dict):
@@ -234,6 +310,8 @@ class Store:
             return data
         except FileNotFoundError:
             return {}
+        except PermissionError:
+            raise Stop(OPEN_ERROR) from None
         except (OSError, ValueError):
             raise Stop('The search agent could not read its local credential store.') from None
 
