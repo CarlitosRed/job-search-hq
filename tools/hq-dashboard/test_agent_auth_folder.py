@@ -49,13 +49,13 @@ class FolderPermissions(unittest.TestCase):
     def test_fresh_store_and_its_files_inherit(self):
         self.store.set_key(fixtures.KEY)
         self.store.host_id()
-        self.assertIn(b'(I)', icacls(self.store.directory))
+        self.assertFalse(self.auth._protected_dacl(self.store.directory))
         files = set(self.store.directory.iterdir())
         self.assertEqual(files, {self.store.path, self.store.path.with_suffix('.lock'),
                                  self.store.directory / '.install.json',
                                  self.store.directory / '.install.lock'})
         for path in files:
-            self.assertIn(b'(I)', icacls(path), path.name)
+            self.assertFalse(self.auth._protected_dacl(path), path.name)
         self.assertTrue(self.store.read()['key'] == fixtures.KEY)
 
     @unittest.skipUnless(os.name == 'nt', WINDOWS_ONLY)
@@ -65,6 +65,8 @@ class FolderPermissions(unittest.TestCase):
             self.assertTrue(self.store.read()['key'] == fixtures.KEY)
             self.assertTrue(self.store.credential('api_key')[0] == fixtures.KEY)
             run.assert_called_once()
+        self.assertFalse(self.auth._protected_dacl(self.store.directory))
+        self.assertFalse(self.auth._protected_dacl(self.store.path))
         self.assertIn(b'(I)', icacls(self.store.directory))
         self.assertIn(b'(I)', icacls(self.store.path))
 
@@ -88,6 +90,8 @@ class FolderPermissions(unittest.TestCase):
         (state / 'password.json').touch()
 
         def launch(*_args):
+            self.assertFalse(self.auth._protected_dacl(self.store.directory))
+            self.assertFalse(self.auth._protected_dacl(self.store.path))
             self.assertIn(b'(I)', icacls(self.store.directory))
             self.assertIn(b'(I)', icacls(self.store.path))
             return Mock()
