@@ -458,5 +458,114 @@ except module.auth.Stop as error:
             self.assertEqual(db.execute('SELECT pending FROM agent_search_usage').fetchall(), [(0,)])
 
 
+    def test_plan_model_list_filters_live_shape(self):
+        self.sign_in()
+        self.http.return_value = (200, {'models': [
+            {'slug': 'gpt-6.2-sol', 'visibility': 'list', 'display_name': 'Fixture model'},
+            {'slug': 'x-hidden', 'visibility': 'hide'},
+            {'slug': 'invalid slug', 'visibility': 'list'},
+            {'slug': KEY, 'visibility': 'list'},
+            {'slug': tokens()['access_token'], 'visibility': 'list'},
+            {'slug': 'gpt-6.2-sol', 'visibility': 'list'},
+        ]})
+        self.assertEqual(self.agent.listed_models(self.store), ['gpt-6.2-sol'])
+
+    def test_plan_model_list_falls_back_to_data_and_prefers_models(self):
+        self.sign_in()
+        legacy = [{'slug': 'gpt-5-mini', 'visibility': 'list'}]
+        for body, expected in [
+            ({'data': legacy}, ['gpt-5-mini']),
+            ({'models': {}, 'data': legacy}, ['gpt-5-mini']),
+            ({'models': [], 'data': legacy}, []),
+            ({'models': [{'slug': 'gpt-6.2-sol', 'visibility': 'list'}], 'data': legacy}, ['gpt-6.2-sol']),
+        ]:
+            with self.subTest(body=body):
+                self.http.return_value = (200, body)
+                self.assertEqual(self.agent.listed_models(self.store), expected)
+
+    def test_plan_model_list_missing_stops_before_responses_and_can_retry(self):
+        self.sign_in()
+        self.http.return_value = (200, {'unexpected': tokens()['access_token']})
+        self.assertEqual(self.search()[-1], 'ChatGPT did not return a model list.')
+        self.assertEqual([(call.args[0], urlsplit(call.args[1]).path) for call in self.http.call_args_list],
+                         [('GET', '/v1/models')])
+
+        self.http.side_effect = [
+            (200, {'models': [{'slug': 'gpt-6.2-sol', 'visibility': 'list'},
+                              {'slug': 'gpt-5-nano', 'visibility': 'hide'},
+                              {'slug': 'gpt-5-mini', 'visibility': 'list'},
+                              {'slug': 'gpt-5-nano', 'visibility': 'list'}]}),
+            completed(),
+        ]
+        self.assertEqual(self.search()[-1], '')
+        self.assertEqual(self.http.call_args.kwargs['body']['model'], 'gpt-5-mini')
+
+    def test_unpriced_live_plan_runs_with_search_cap_and_safe_output(self):
+        self.sign_in()
+        self.settings['agent_search']['max_searches'] = 2
+        secrets = [KEY, *[tokens()[field] for field in self.auth.TOKEN_FIELDS[:3]]]
+        slugs = ['gpt-6.2-sol', 'gpt-6.2-astra']
+        self.assertTrue(all(slug not in self.agent.PRICES for slug in slugs))
+        self.http.side_effect = [
+            (200, {'models': [{'slug': slug, 'visibility': 'list'} for slug in slugs]}),
+            completed([ROW, *[dict(ROW, reason=secret) for secret in secrets]], searches=2),
+        ]
+        output = StringIO()
+        with redirect_stdout(output), redirect_stderr(output):
+            result = self.search(page=Mock(return_value=self.page()))
+            self.assertEqual(result[-1], 'Plan usage: cost shown in searches, not dollars.')
+            review = shadow.review(self.queue, self.profile['id'], DAY)
+            self.assertEqual(review['agent_status'], result[-1])
+            call = self.http.call_args
+            self.assertEqual((call.args[0], urlsplit(call.args[1]).path), ('POST', '/v1/responses'))
+            self.assertEqual(call.kwargs['body']['model'], slugs[0])
+            self.assertEqual(call.kwargs['body']['max_tool_calls'], 2)
+            self.assertEqual(self.http.call_count, 2)
+            self.http.reset_mock()
+            stopped = self.search()
+            self.assertEqual(stopped[-1], self.agent.SEARCH_CAP)
+            self.http.assert_not_called()
+        files = [path.read_bytes() for path in self.work.rglob('*')
+                 if path.is_file() and 'agent-auth' not in path.parts]
+        public = b'\n'.join(files + [output.getvalue().encode(), repr((result, review, stopped)).encode()])
+        for secret in secrets:
+            self.assertNotIn(secret.encode(), public)
+        with closing(sqlite3.connect(self.usage)) as db:
+            self.assertEqual(db.execute('SELECT searches,nanodollars,pending FROM agent_search_usage').fetchall(),
+                             [(2, None, 0)])
+
+    def test_settings_model_picker_reads_live_plan_models(self):
+        self.sign_in()
+        self.http.return_value = (200, {'models': [
+            {'slug': 'gpt-6.2-sol', 'visibility': 'list'},
+            {'slug': 'x-hidden', 'visibility': 'hide'},
+            {'slug': 'gpt-6.2-astra', 'visibility': 'list'},
+        ]})
+        server = load('server')
+        fixture = server.App.__new__(server.App)
+        fixture.host = 'hq.example.invalid'
+        fixture.auth_lock = RLock()
+        session = 'fixture-session'
+        session_key = hashlib.sha256(session.encode()).hexdigest()
+        owner = self.profile['id']
+        fixture.sessions = {session_key: time.time() + 120}
+        fixture.review_sessions = {session_key: owner}
+        fixture.review_profile = Mock(return_value=owner)
+        fixture.agent_http = self.http
+        self.enterContext(patch.object(server, 'ROOT', self.root))
+        dashboard = self.enterContext(ThreadingHTTPServer(('127.0.0.1', 0), server.handler(fixture)))
+        Thread(target=dashboard.serve_forever, daemon=True).start()
+        self.addCleanup(dashboard.shutdown)
+
+        with closing(http.client.HTTPConnection('127.0.0.1', dashboard.server_port, timeout=5)) as conn:
+            conn.request('GET', '/api/agent-settings/models',
+                         headers={'Host': fixture.host, 'Cookie': 'hq_session=' + session})
+            response = conn.getresponse()
+            body = json.loads(response.read())
+        self.assertEqual(response.status, 200, body)
+        self.assertEqual(body, {'models': ['gpt-6.2-sol', 'gpt-6.2-astra'],
+                                'note': 'Plan usage: cost shown in searches, not dollars.'})
+
+
 if __name__ == '__main__':
     unittest.main()

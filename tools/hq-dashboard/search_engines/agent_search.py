@@ -161,7 +161,9 @@ def read_models(store, token, secrets):
         time.sleep(1)
     if status != 200:
         fail(store, 'plan', token, status, auth.error_code(data))
-    rows = data.get('data')
+    rows = data.get('models')
+    if not isinstance(rows, list):
+        rows = data.get('data')
     if not isinstance(rows, list):
         raise auth.Stop('ChatGPT did not return a model list.')
     return list(dict.fromkeys(row['slug'] for row in rows if isinstance(row, dict)
