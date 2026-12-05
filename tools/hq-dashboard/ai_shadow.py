@@ -372,10 +372,11 @@ def fact_reason(profile, job, day, *, filters=()):
     if not search.boards.safe_link(job.get('link')):
         return 'There is no public employer posting link.'
     posted = job.get('posted_on')
-    if (not search.boards.iso_day(posted) or search.boards.iso_day(posted) != posted
-            or job.get('date_source') not in DATE_SOURCES or posted > day.isoformat()):
+    known_date = (bool(posted) and search.boards.iso_day(posted) == posted
+                  and job.get('date_source') in DATE_SOURCES and posted <= day.isoformat())
+    if not known_date and not job.get('workday_list_30_plus'):
         return 'The employer posting date could not be confirmed.'
-    if (day - date.fromisoformat(posted)).days > 14:
+    if not known_date or (day - date.fromisoformat(posted)).days > 14:
         return 'The employer posting is older than 14 days.'
     if not any(titles for _, titles, _ in search.lane_matches(profile, job['title'], '')):
         return 'The title does not match a role in your profile.'

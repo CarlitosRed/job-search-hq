@@ -35,6 +35,7 @@ jobs:
       - run: python -I tools/hq-dashboard/test_discovery_sources.py
       - run: python -I tools/hq-dashboard/test_ai_shadow.py
       - run: python -I tools/hq-dashboard/test_review_search.py
+      - run: python -I tools/hq-dashboard/test_lead_query_regressions.py
       - run: python -I tools/hq-dashboard/test_text_lead_engines.py
       - run: python -I tools/hq-dashboard/test_search_keys.py
       - run: python -I tools/hq-dashboard/test_board_read_size.py
