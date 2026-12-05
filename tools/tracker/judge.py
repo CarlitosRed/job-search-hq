@@ -452,7 +452,7 @@ def place_input(posting):
             re.fullmatch(r'(?:(?:this|the) (?:role|job|position) is )?fully remote[.!]?', sentence.strip(), re.I)
             for sentence in sentences
         )
-    return dict(place_text=place, description=description, remote=remote)
+    return dict(place_text=place, title=posting.get('title', ''), description=description, remote=remote)
 
 
 def saved_posting(storage, job, profile, backlog, link_reads):
@@ -483,7 +483,7 @@ def pending_jobs(storage, snapshot=None, profile=None, *, backlog=None, link_rea
     def place_order(row, posting):
         if not profile or not profile.get('work_rules'):
             return 2
-        job = place_input(posting or dict(place=row['place'] or '', description=''))
+        job = place_input(posting or dict(place=row['place'] or '', title=row['role'] or '', description=''))
         status, _ = daily_search.place_facts(profile, job)
         if status == 'ok':
             # With the remote branch disabled, only a country match can return ok.

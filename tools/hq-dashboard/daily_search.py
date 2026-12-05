@@ -28,6 +28,13 @@ profiles = load_component('search_profile')
 settings = load_component('hq_settings')
 workable = load_component('workable_search')
 discovery = load_component('discovery_sources')
+ISO_COUNTRY_NAMES = load_component('iso_country_names').ISO_COUNTRY_NAMES
+# "Denver, CO" or "Toronto, ON" end in a US state or Canadian province code, not a country code.
+# Country codes that collide with these never confirm a place on their own.
+REGION_CODES = frozenset((
+    'AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC '
+    'ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC '
+    'AB BC MB NB NL NS NT NU ON PE QC SK YT').split())
 
 
 def distinct(phrases):
@@ -74,6 +81,14 @@ def place_facts(profile, job):
         return 'ok', location
     if any(boards.phrase_matches(country, location) for country in countries):
         return 'ok', location
+    # Every profile country is home or authorized, so a code or title match needs no sponsorship check.
+    code = location.rpartition(',')[2].strip()
+    code_country = None if code in REGION_CODES else ISO_COUNTRY_NAMES.get(code)
+    if code_country and any(country.strip().casefold() == code_country.casefold() for country in countries):
+        return 'ok', location
+    title = job.get('title', '')
+    if any(boards.phrase_matches(country, title) for country in countries):
+        return 'ok', title
     sentences = [s.strip() for s in re.split(r'(?<=[.!?])\s+|[\r\n]+', description) if s.strip()]
     refusals = ('no visa sponsorship', 'unable to sponsor', 'without sponsorship', 'must already be authorized to work')
     if rules['sponsorship_needed'] and not any(boards.phrase_matches(country, location) for country in authorized):
@@ -86,10 +101,12 @@ def place_facts(profile, job):
                              if word not in ('remote', 'anywhere', 'distributed', 'hybrid', 'office', 'home', 'based'))
         if remaining:
             regions = [*rules['remote_regions'], *countries, 'worldwide', 'anywhere', 'global']
-            return ('ok' if any(boards.phrase_matches(region, remaining) for region in regions) else 'check'), location
-        for sentence in [location, *sentences]:
-            if any(boards.phrase_matches(region, sentence) for region in [*rules['remote_regions'], 'worldwide', 'anywhere']):
-                return 'ok', sentence
+            if any(boards.phrase_matches(region, remaining) for region in regions):
+                return 'ok', location
+        else:
+            for sentence in [location, *sentences]:
+                if any(boards.phrase_matches(region, sentence) for region in [*rules['remote_regions'], 'worldwide', 'anywhere']):
+                    return 'ok', sentence
     return 'check', location
 
 
