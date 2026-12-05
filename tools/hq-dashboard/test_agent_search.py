@@ -373,6 +373,69 @@ except module.auth.Stop as error:
             self.assertNotIn(excluded, prompt)
         self.assertIn('key was refused', shadow.review(self.queue, owner, DAY)['agent_status'])
 
+    def test_plan_request_states_search_allowance(self):
+        self.sign_in()
+        self.store.preferences('plan', 'gpt-5-mini')
+        self.settings['agent_search']['max_searches'] = 3
+        self.http.return_value = completed()
+
+        self.assertEqual(self.search()[-1], '')
+        call = self.http.call_args
+        self.assertEqual((call.args[0], urlsplit(call.args[1]).path), ('POST', '/v1/responses'))
+        body = call.kwargs['body']
+        self.assertNotIn('max_tool_calls', body)
+        self.assertIn('Limit the total number of web searches to 3.', body['instructions'])
+
+    def test_switching_from_plan_to_api_key_restores_hard_search_cap(self):
+        self.sign_in()
+        self.store.preferences('plan', 'gpt-5-mini')
+        self.settings['agent_search']['max_searches'] = 3
+        self.http.return_value = completed()
+        self.assertEqual(self.search('plan')[-1], '')
+        plan_body = self.http.call_args.kwargs['body']
+
+        self.store.preferences('api_key', '')
+        self.assertEqual(self.search('api')[-1], '')
+        api_body = self.http.call_args.kwargs['body']
+        self.assertEqual(api_body['max_tool_calls'], 3)
+        self.assertNotIn('max_tool_calls', plan_body)
+
+    def test_plan_overrun_records_actual_usage_and_reduces_next_allowance(self):
+        self.sign_in()
+        self.store.preferences('plan', 'gpt-5-mini')
+        self.settings['agent_search']['max_searches'] = 2
+        self.http.return_value = completed([ROW], searches=3)
+
+        result = self.search('first')
+        self.assertEqual(result[-1], self.agent.SEARCH_CAP)
+        self.assertEqual(result[2], [])
+        with closing(sqlite3.connect(self.usage)) as db:
+            self.assertEqual(db.execute('SELECT searches,pending FROM agent_search_usage').fetchall(), [(3, 0)])
+
+        self.http.return_value = completed()
+        self.assertEqual(self.search('second')[-1], '')
+        self.assertIn('Limit the total number of web searches to 1.', self.http.call_args.kwargs['body']['instructions'])
+        self.http.reset_mock()
+        self.assertEqual(self.search('third')[-1], self.agent.DAILY_CAP)
+        self.http.assert_not_called()
+
+    def test_plan_search_limit_instructions_and_output_exclude_credentials(self):
+        self.sign_in()
+        self.store.preferences('plan', 'gpt-5-mini')
+        self.settings['agent_search']['max_searches'] = 2
+        secrets = [KEY, *[tokens()[field] for field in self.auth.TOKEN_FIELDS[:3]]]
+        self.http.return_value = completed([dict(ROW, reason=secret) for secret in secrets])
+        output = StringIO()
+        with redirect_stdout(output), redirect_stderr(output):
+            result = self.search(page=Mock(return_value=self.page()))
+            review = shadow.review(self.queue, self.profile['id'], DAY)
+        instructions = self.http.call_args.kwargs['body']['instructions']
+        public = repr((result, review, output.getvalue()))
+        for secret in secrets:
+            self.assertNotIn(secret, instructions)
+            self.assertNotIn(secret, public)
+        self.assertIn('Limit the total number of web searches to 2.', instructions)
+
     def test_service_retry_unknown_pricing_and_sign_out(self):
         self.sign_in()
         self.settings['agent_search']['max_dollars'] = 0.025
@@ -385,7 +448,8 @@ except module.auth.Stop as error:
         backoff.assert_called_once()
         self.assertEqual(self.http.call_count, 3)
         self.assertEqual(self.http.call_args.kwargs['body']['model'], 'fixture-plan-model')
-        self.assertEqual(self.http.call_args.kwargs['body']['max_tool_calls'], 2)
+        self.assertNotIn('max_tool_calls', self.http.call_args.kwargs['body'])
+        self.assertIn('Limit the total number of web searches to 2.', self.http.call_args.kwargs['body']['instructions'])
         with closing(sqlite3.connect(self.usage)) as db:
             self.assertEqual(db.execute('SELECT SUM(searches),SUM(nanodollars) FROM agent_search_usage').fetchone(), (1, None))
         self.http.side_effect = RuntimeError(KEY)
@@ -519,7 +583,8 @@ except module.auth.Stop as error:
             call = self.http.call_args
             self.assertEqual((call.args[0], urlsplit(call.args[1]).path), ('POST', '/v1/responses'))
             self.assertEqual(call.kwargs['body']['model'], slugs[0])
-            self.assertEqual(call.kwargs['body']['max_tool_calls'], 2)
+            self.assertNotIn('max_tool_calls', call.kwargs['body'])
+            self.assertIn('Limit the total number of web searches to 2.', call.kwargs['body']['instructions'])
             self.assertEqual(self.http.call_count, 2)
             self.http.reset_mock()
             stopped = self.search()

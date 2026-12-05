@@ -313,8 +313,11 @@ def read(store, options, usage, search_context, allowed, safe_link):
     for attempt in range(2):
         request_id, allowance, spend, max_output_tokens = usage.reserve(searches, dollars, output_price=output_price)
         body = dict(model=model, store=False, stream=True, instructions=INSTRUCTIONS,
-                    input=[dict(role='user', content=prompt)], tools=[{'type': 'web_search'}],
-                    max_tool_calls=allowance)
+                    input=[dict(role='user', content=prompt)], tools=[{'type': 'web_search'}])
+        if mode == 'plan':
+            body['instructions'] += f' Limit the total number of web searches to {allowance}.'
+        else:
+            body['max_tool_calls'] = allowance
         if max_output_tokens is not None:
             body['max_output_tokens'] = max_output_tokens
         status, raw = auth.request(store.http, 'POST', auth.RESOURCE + '/responses', body=body, read_timeout=300,
