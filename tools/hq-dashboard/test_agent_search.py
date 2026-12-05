@@ -420,12 +420,49 @@ except module.auth.Stop as error:
         with closing(sqlite3.connect(self.usage)) as db:
             self.assertEqual(db.execute('SELECT searches,pending FROM agent_search_usage').fetchall(), [(3, 0)])
 
+    def test_unpriced_plan_stream_overrun_keeps_rows_and_reduces_next_allowance(self):
+        self.sign_in()
+        model_list = (200, {'models': [{'slug': 'fixture-plan-model', 'visibility': 'list'}]})
+        stream, _ = streamed_items()
+        self.http.side_effect = [model_list, streamed_completion(stream, output=[]), model_list, completed()]
+        options = {'max_searches': 2}
+        allowed = shadow.query_guard(self.profile, {})
+        usage = self.agent.Usage(self.usage, self.profile['id'], DAY, 'first')
+
+        rows, status = self.agent.read(self.store, options, usage, {}, allowed, lambda url: url == URL)
+        self.assertEqual(rows, [ROW])
+        self.assertIn('ran 3 searches, over its limit of 2', status)
+        self.assertIn(self.agent.SEARCH_ONLY, status)
+        with closing(sqlite3.connect(self.usage)) as db:
+            self.assertEqual(db.execute('SELECT searches,pending FROM agent_search_usage').fetchall(), [(3, 0)])
+
+        self.settings['agent_search'].update(options)
+        self.assertEqual(self.search('second')[-1], self.agent.SEARCH_ONLY)
+        self.assertIn('Limit the total number of web searches to 1.', self.http.call_args.kwargs['body']['instructions'])
+
+    def test_api_key_stream_overrun_stops_without_rows(self):
+        self.settings['agent_search']['max_searches'] = 2
+        stream, _ = streamed_items()
+        self.http.return_value = streamed_completion(stream, output=[])
+
+        result = self.search(page=Mock(return_value=self.page()))
+        self.assertEqual((result[2], result[3], result[-1]), ([], 0, self.agent.SEARCH_CAP))
+        self.assertEqual(self.http.call_args.kwargs['body']['max_tool_calls'], 2)
+
+    def test_plan_stream_overrun_with_unusable_answer_records_actual_usage(self):
+        stream, _ = streamed_items(message=False)
+        with self.assertRaises(self.auth.Stop) as stopped:
+            self.read_plan_stream(streamed_completion(stream, output=[]), 2)
+        self.assertEqual(str(stopped.exception), self.agent.BAD_ANSWER)
+        with closing(sqlite3.connect(self.usage)) as db:
+            self.assertEqual(db.execute('SELECT searches,pending FROM agent_search_usage').fetchall(), [(3, 0)])
+
     def test_plan_stream_over_search_cap_records_actual_usage(self):
         stream, items = streamed_items()
         reply = streamed_completion(stream, output=[])
-        with self.assertRaises(self.auth.Stop) as stopped:
-            self.read_plan_stream(reply, 2)
-        self.assertEqual(str(stopped.exception), self.agent.SEARCH_CAP)
+        rows, status = self.read_plan_stream(reply, 2)
+        self.assertEqual(rows, [ROW])
+        self.assertIn('ran 3 searches, over its limit of 2', status)
         with closing(sqlite3.connect(self.usage)) as db:
             self.assertEqual(db.execute('SELECT searches,pending FROM agent_search_usage').fetchall(), [(3, 0)])
         self.assertEqual(self.agent.response(*reply)[2]['output'], items)
@@ -470,9 +507,10 @@ except module.auth.Stop as error:
         self.settings['agent_search']['max_searches'] = 2
         self.http.return_value = completed([ROW], searches=3)
 
-        result = self.search('first')
-        self.assertEqual(result[-1], self.agent.SEARCH_CAP)
-        self.assertEqual(result[2], [])
+        result = self.search('first', page=Mock(return_value=self.page()))
+        self.assertIn('ran 3 searches, over its limit of 2', result[-1])
+        job, = result[2]
+        self.assertEqual(job['link'], ROW['url'])
         with closing(sqlite3.connect(self.usage)) as db:
             self.assertEqual(db.execute('SELECT searches,pending FROM agent_search_usage').fetchall(), [(3, 0)])
 

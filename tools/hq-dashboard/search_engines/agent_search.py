@@ -31,6 +31,8 @@ NANODOLLARS = 1_000_000_000
 SEARCH_PRICE = 10_000_000
 PRICES = {'gpt-5-mini': (250, 2000), 'gpt-5-nano': (50, 400)}
 SEARCH_CAP = 'The search agent reached its search cap for this run.'
+SEARCH_OVERRUN = ('The search agent ran {count} searches, over its limit of {allowance}. '
+                  "The extra searches count against today's allowance.")
 DOLLAR_CAP = 'The search agent reached its dollar cap for this run.'
 DAILY_CAP = 'The search agent reached its daily usage cap.'
 BAD_ANSWER = 'The search agent did not return a usable answer.'
@@ -331,17 +333,19 @@ def read(store, options, usage, search_context, allowed, safe_link):
         status, raw = auth.request(store.http, 'POST', auth.RESOURCE + '/responses', body=body, read_timeout=300,
                                    headers={**auth.bearer(token), 'Accept': 'text/event-stream'})
         ok, code, result, count, terminal = response(status, raw)
-        if count > allowance:
+        overrun = count > allowance
+        if overrun:
             usage.observe(request_id, count)
         if not terminal:
-            raise auth.Stop(SEARCH_CAP if count > allowance else BAD_ANSWER)
+            raise auth.Stop(SEARCH_CAP if overrun else BAD_ANSWER)
         cost = accounting(result, count, prices)
         if ok and not isinstance(result.get('usage'), dict):
             raise auth.Stop(BAD_ANSWER)
         usage.settle(request_id, count, cost)
-        if count > allowance:
+        if overrun and mode != 'plan':
             raise auth.Stop(SEARCH_CAP)
-        if spend is not None and cost > spend:
+        # A completed plan overrun can exceed the estimated spend without incurring a charge.
+        if not overrun and spend is not None and cost > spend:
             raise auth.Stop(DOLLAR_CAP)
         if mode == 'plan' and code == UNAVAILABLE and attempt == 0:
             time.sleep(1)
@@ -350,4 +354,7 @@ def read(store, options, usage, search_context, allowed, safe_link):
             if code or status != 200:
                 fail(store, mode, token, status, code)
             raise auth.Stop(BAD_ANSWER)
-        return rows_from(result, allowed, safe_link, secrets), SEARCH_ONLY if prices is None else ''
+        message = SEARCH_ONLY if prices is None else ''
+        if overrun:
+            message = (SEARCH_OVERRUN.format(count=count, allowance=allowance) + ' ' + message).rstrip()
+        return rows_from(result, allowed, safe_link, secrets), message
