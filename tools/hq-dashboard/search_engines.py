@@ -45,11 +45,20 @@ class SiteBlocked(ReadStopped):
     pass
 
 
+# Public applicant-tracking board APIs can return a whole company's postings in one answer
+# (10 to 15 MB for large employers), so they get the board size limit and a longer wait.
+ATS_BOARD_HOSTS = frozenset(('boards-api.greenhouse.io', 'api.ashbyhq.com', 'api.lever.co'))
+ATS_BOARD_SECONDS = 30
+
+
 def api_request(method, url, body=None, *, headers=None, timeout=10):
     request = Request(url, method=method, data=json.dumps(body).encode() if body is not None else None,
                       headers={'User-Agent': AGENT, 'Accept': 'application/json',
                                'Content-Type': 'application/json', **(headers or {})})
-    raw = search.boards.fetch_bounded(request, time.monotonic() + timeout, 8_000_000)
+    limit = 8_000_000
+    if (urlsplit(url).hostname or '').casefold() in ATS_BOARD_HOSTS:
+        limit, timeout = search.boards.MAX_BOARD_BYTES, max(timeout, ATS_BOARD_SECONDS)
+    raw = search.boards.fetch_bounded(request, time.monotonic() + timeout, limit)
     if raw.lstrip().startswith(b'<') and careers.CHALLENGE.search(raw[:5000].decode('utf-8', 'replace')):
         raise SiteBlocked(SITE_BLOCKED)
     return json.loads(raw)
