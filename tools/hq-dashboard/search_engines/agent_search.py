@@ -227,8 +227,11 @@ def response(status, raw):
         code = auth.error_code(auth.json_object(raw))
         return False, code, {}, 0, status != 200 or bool(code)
     observed, anonymous, result, terminal = set(), 0, {}, ''
+    streamed_output = []
     for kind, payload in sse(raw):
         item = payload.get('item')
+        if kind == 'response.output_item.done' and isinstance(item, dict):
+            streamed_output.append(item)
         if kind == 'response.output_item.added' and isinstance(item, dict) and item.get('type') == 'web_search_call':
             identity = item.get('id')
             if isinstance(identity, str) and identity:
@@ -240,6 +243,9 @@ def response(status, raw):
             terminal = kind
             break
     output = result.get('output')
+    if terminal and (not isinstance(output, list) or not output):
+        output = streamed_output
+        result['output'] = output
     if isinstance(output, list):
         for item in output:
             if isinstance(item, dict) and item.get('type') == 'web_search_call':

@@ -46,6 +46,26 @@ def completed(rows=(), searches=1, tokens=10):
     return 200, event('response.completed', dict(output=output, usage=dict(input_tokens=tokens, output_tokens=10)))
 
 
+def streamed_items(*, message=True, anonymous_search=False):
+    items = [dict(type='web_search_call', id=f'ws_{i}') for i in range(3)]
+    if anonymous_search:
+        items.append(dict(type='web_search_call'))
+    items.append(dict(type='reasoning', id='reasoning_fixture'))
+    if message:
+        items.append(dict(type='message', content=[dict(type='output_text', text=json.dumps([ROW]))]))
+    stream = event('response.created', {}) + event('response.in_progress', {})
+    for phase in ('added', 'done'):
+        kind = f'response.output_item.{phase}'
+        for item in items:
+            payload = dict(item, content=[]) if phase == 'added' and item['type'] == 'message' else item
+            stream += 'event: ' + kind + '\ndata: ' + json.dumps(dict(type=kind, item=payload)) + '\n\n'
+    return stream, items
+
+
+def streamed_completion(stream, **fields):
+    return 200, stream + event('response.completed', dict(usage=dict(input_tokens=10, output_tokens=10), **fields))
+
+
 def tokens(nonce='nonce', **changes):
     claims = base64.urlsafe_b64encode(json.dumps(dict(nonce=nonce)).encode()).decode().rstrip('=')
     return dict(dict(access_token='access-fixture-private', refresh_token='refresh-fixture-private',
@@ -385,6 +405,50 @@ except module.auth.Stop as error:
         body = call.kwargs['body']
         self.assertNotIn('max_tool_calls', body)
         self.assertIn('Limit the total number of web searches to 3.', body['instructions'])
+
+    def read_plan_stream(self, reply, allowance):
+        self.sign_in()
+        self.store.preferences('plan', 'gpt-5-mini')
+        self.http.return_value = reply
+        usage = self.agent.Usage(self.usage, self.profile['id'], DAY, 'stream')
+        return self.agent.read(self.store, {'max_searches': allowance}, usage, {},
+                               shadow.query_guard(self.profile, {}), lambda url: url == URL)
+
+    def test_plan_reads_streamed_answer_and_counts_searches_once(self):
+        stream, _ = streamed_items()
+        self.assertEqual(self.read_plan_stream(streamed_completion(stream, output=[]), 3), ([ROW], ''))
+        with closing(sqlite3.connect(self.usage)) as db:
+            self.assertEqual(db.execute('SELECT searches,pending FROM agent_search_usage').fetchall(), [(3, 0)])
+
+    def test_plan_stream_over_search_cap_records_actual_usage(self):
+        stream, items = streamed_items()
+        reply = streamed_completion(stream, output=[])
+        with self.assertRaises(self.auth.Stop) as stopped:
+            self.read_plan_stream(reply, 2)
+        self.assertEqual(str(stopped.exception), self.agent.SEARCH_CAP)
+        with closing(sqlite3.connect(self.usage)) as db:
+            self.assertEqual(db.execute('SELECT searches,pending FROM agent_search_usage').fetchall(), [(3, 0)])
+        self.assertEqual(self.agent.response(*reply)[2]['output'], items)
+
+    def test_completed_output_takes_precedence_over_streamed_items(self):
+        stream, items = streamed_items(anonymous_search=True)
+        terminal = [dict(type='message', content=[dict(type='output_text', text='[]')])]
+        for fields, output, count in (({'output': terminal}, terminal, 3),
+                                      ({'output': []}, items, 4),
+                                      ({'output': {}}, items, 4),
+                                      ({}, items, 4)):
+            with self.subTest(fields=fields):
+                ok, code, result, searches, completed_event = self.agent.response(*streamed_completion(stream, **fields))
+                self.assertEqual((ok, code, searches, completed_event), (True, '', count, True))
+                self.assertEqual(result, dict(output=output, usage=dict(input_tokens=10, output_tokens=10)))
+
+    def test_plan_stream_without_message_stops_with_usable_answer_error(self):
+        stream, items = streamed_items(message=False)
+        reply = streamed_completion(stream, output=[])
+        with self.assertRaises(self.auth.Stop) as stopped:
+            self.read_plan_stream(reply, 3)
+        self.assertEqual(str(stopped.exception), self.agent.BAD_ANSWER)
+        self.assertEqual(self.agent.response(*reply)[2]['output'], items)
 
     def test_switching_from_plan_to_api_key_restores_hard_search_cap(self):
         self.sign_in()
