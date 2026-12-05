@@ -315,10 +315,12 @@ def read(store, options, usage, search_context, allowed, safe_link):
     prompt = json.dumps(search_context, ensure_ascii=False)
     if echoes(prompt, secrets) or echoes(model, secrets):
         raise auth.Stop('The search agent input contained private details.')
+    instructions = (f'{INSTRUCTIONS} Only return postings published in the last 14 days. '
+                    f'Today is {usage.day}. Skip any posting whose publication date you cannot see.')
     output_price = prices[1] if mode == 'api_key' else None
     for attempt in range(2):
         request_id, allowance, spend, max_output_tokens = usage.reserve(searches, dollars, output_price=output_price)
-        body = dict(model=model, store=False, stream=True, instructions=INSTRUCTIONS,
+        body = dict(model=model, store=False, stream=True, instructions=instructions,
                     input=[dict(role='user', content=prompt)], tools=[{'type': 'web_search'}])
         if mode == 'plan':
             body['instructions'] += f' Limit the total number of web searches to {allowance}.'

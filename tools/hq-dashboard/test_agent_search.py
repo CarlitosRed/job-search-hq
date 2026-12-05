@@ -696,5 +696,35 @@ except module.auth.Stop as error:
                                 'note': 'Plan usage: cost shown in searches, not dollars.'})
 
 
+    def test_plan_request_includes_posting_dates_and_search_limit(self):
+        self.sign_in()
+        self.store.preferences('plan', 'gpt-5-mini')
+        self.settings['agent_search']['max_searches'] = 3
+        self.http.return_value = completed()
+
+        self.assertEqual(self.search(day=date(2026, 1, 15))[-1], '')
+        instructions = self.http.call_args.kwargs['body']['instructions']
+        self.assertIn('Limit the total number of web searches to 3.', instructions)
+        self.assertIn('Only return postings published in the last 14 days. Today is 2026-01-15. '
+                      'Skip any posting whose publication date you cannot see.', instructions)
+
+    def test_api_key_request_includes_posting_dates_and_tool_limit(self):
+        self.store.preferences('api_key', '')
+        self.settings['agent_search']['max_searches'] = 3
+
+        self.assertEqual(self.search(day=date(2026, 1, 15))[-1], '')
+        body = self.http.call_args.kwargs['body']
+        self.assertEqual(body['max_tool_calls'], 3)
+        self.assertIn('Only return postings published in the last 14 days. Today is 2026-01-15. '
+                      'Skip any posting whose publication date you cannot see.', body['instructions'])
+
+    def test_request_uses_each_usage_day(self):
+        for day in (date(2026, 1, 15), date(2026, 1, 16)):
+            with self.subTest(day=day):
+                self.assertEqual(self.search(day=day)[-1], '')
+                instructions = self.http.call_args.kwargs['body']['instructions']
+                self.assertIn(f'Today is {day.isoformat()}.', instructions)
+
+
 if __name__ == '__main__':
     unittest.main()
