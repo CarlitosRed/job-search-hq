@@ -24,7 +24,7 @@ auth = load('agent_auth', HERE)
 seam = load('ai_seam', HERE.parent)
 LABEL = 'Search agent'
 DEFAULT_MODEL = 'gpt-5-mini'
-DEFAULT_SEARCHES = 10
+DEFAULT_SEARCHES = 20
 DEFAULT_DOLLARS = 0.30
 # Integer nanodollars keep accounting exact across requests.
 NANODOLLARS = 1_000_000_000

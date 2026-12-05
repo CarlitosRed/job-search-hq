@@ -263,7 +263,15 @@ class AgentSearch(unittest.TestCase):
         self.assertEqual(PLAN['filters'], [])
         self.assertEqual(shadow.review(self.queue, self.profile['id'], DAY)['suggestions'], [])
 
+    def test_default_search_limit_is_twenty(self):
+        self.settings['agent_search'].pop('max_searches', None)
+        self.http.return_value = completed()
+        self.assertEqual(self.search('default')[-1], '')
+        self.assertEqual(self.agent.DEFAULT_SEARCHES, 20)
+        self.assertEqual(self.http.call_args.kwargs['body']['max_tool_calls'], 20)
+
     def test_caps_and_restart(self):
+        self.settings['agent_search']['max_searches'] = 10  # Fixed cap for this test; the default is tested separately.
         self.http.return_value = completed(searches=10)
         self.assertEqual(self.search('first')[-1], '')
         self.http.reset_mock()
@@ -600,6 +608,7 @@ except module.auth.Stop as error:
 
     def test_api_key_output_budget_and_plan_body(self):
         options = self.settings['agent_search']
+        options['max_searches'] = 10  # Fixed cap for the budget figures below.
         for cap, expected in [(0.30, 16000), (0.105001999, 2500), (0.102, 1000)]:
             with self.subTest(cap=cap):
                 options['max_dollars'] = cap
