@@ -27,7 +27,9 @@ def load(name, folder=HERE / 'search_engines'):
 search = load('daily_search', HERE)
 links = load('link_fetch', HERE)
 careers = load('careers_page')
-FEEDS = ('agent_search', 'web_search', 'adzuna', 'jooble', 'careerjet', 'remotive', 'remoteok', 'arbeitnow', 'linkedin')
+TEXT_FEEDS = ('rss_feeds', 'jobsdato')
+FEEDS = ('agent_search', 'web_search', 'adzuna', 'jooble', 'careerjet', 'remotive', 'remoteok', 'arbeitnow',
+         *TEXT_FEEDS, 'linkedin')
 LEGACY = ('configured_boards', 'workday', 'workable_search', 'himalayas', 'jobicy')
 NAMES = (*FEEDS, *LEGACY, 'careers_page')
 KEYED = tuple(search.settings.SEARCH_KEY_FIELDS)
@@ -61,18 +63,22 @@ def api_request(method, url, body=None, *, headers=None, timeout=10):
     raw = search.boards.fetch_bounded(request, time.monotonic() + timeout, limit)
     if raw.lstrip().startswith(b'<') and careers.CHALLENGE.search(raw[:5000].decode('utf-8', 'replace')):
         raise SiteBlocked(SITE_BLOCKED)
-    return json.loads(raw)
+    # Keep XML bytes intact so the parser can use the document's encoding.
+    return json.loads(raw) if request.get_header('Accept') == 'application/json' else bytes(raw)
 
 
 class Transport:
-    def __init__(self, fetch, pace, cap, timeout, blocked):
+    def __init__(self, fetch, pace, cap, timeout, blocked, *, read_disallowed=lambda url: False):
         self.fetch, self.pace, self.left, self.timeout = fetch, pace, cap, timeout
         self.blocked, self.last = blocked, {}
+        self.read_disallowed = read_disallowed
 
     def __call__(self, method, url, body=None, *, headers=None):
         domain = careers.host(url)
         if domain in self.blocked:
             raise ReadStopped(self.blocked[domain])
+        if self.read_disallowed(url):
+            raise ReadStopped(links.READ_DISALLOWED_REASON)
         if self.left <= 0:
             raise ReadStopped('The request limit for this engine was reached.')
         time.sleep(max(0, self.last.get(domain, 0) + self.pace - time.monotonic()))
@@ -324,17 +330,20 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
             hits[name] = found
             batches.append((name, '', [], len(found), reason))
             continue
-        transport = Transport(api, module.PACE if api is api_request else 0, module.CAP, module.TIMEOUT, blocked)
+        guard = {'read_disallowed': read_disallowed} if name in TEXT_FEEDS else {}
+        transport = Transport(api, module.PACE if api is api_request else 0, module.CAP, module.TIMEOUT, blocked,
+                              **guard)
         if name == 'web_search':
             web = (module, transport)
             queries = queries[:30] + [dict(words=item['name'] + ' careers', place=item.get('place', ''))
                                        for item in plan['employers'][:15]]
         found, errors = [], []
-        # Keep successful batches when a later request fails. Feed and mail engines read once.
+        # Keep rows already yielded when a later request fails.
         groups = [[query] for query in queries[:module.CAP]] if name in KEYED else [queries]
+        run_options = {'day': day} if name in TEXT_FEEDS else {}
         for group in groups:
             try:
-                found.extend(public_hits(module.read(transport, group, options), options, name))
+                found.extend(public_hits(module.read(transport, group, options, **run_options), options, name))
             except (OSError, ValueError, KeyError, TypeError, AttributeError, HTTPException) as error:
                 errors.append(str(error) if isinstance(error, ReadStopped) else 'The service could not be read.')
                 break
@@ -359,9 +368,15 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
                 hits['web_search'].extend(public_hits(module.read(transport, [query], options), options, 'web_search'))
             except (OSError, ValueError, KeyError, TypeError, AttributeError, HTTPException):
                 break
+    text_lead_urls = {row['url'].split('#', 1)[0] for name in TEXT_FEEDS for row in hits.get(name, [])}
+
+    def is_lead(url):
+        return careers.is_lead(url) or url.split('#', 1)[0] in text_lead_urls
+
     urls = [row['url'] for name, rows in hits.items() if name != 'agent_search' for row in rows
-            if search.boards.safe_link(row['url']) and not careers.is_lead(row['url'])]
+            if search.boards.safe_link(row['url'])]
     urls[:0] = [item['url'] for item in plan['employers'] if item.get('url')]
+    urls = [url for url in urls if not is_lead(url)]
     employers = [(item['name'], item['why']) for item in plan['employers']]
     employers.extend((row['company'], 'An aggregator found a matching title.') for row in leads)
     candidates = {}
@@ -377,11 +392,16 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
         last = {}
 
         def polite(url):
+            if url.split('#', 1)[0] in text_lead_urls:
+                return None
             domain = careers.host(url)
             if page is page_request:
                 time.sleep(max(0, last.get(domain, 0) + careers.PACE - time.monotonic()))
                 last[domain] = time.monotonic()
-            return page(url)
+            response = page(url)
+            if response and len(response) > 3 and response[3].split('#', 1)[0] in text_lead_urls:
+                return None
+            return response
 
         page_jobs, _, detected, page_errors = careers.read(
             polite, [url for url in urls if not read_disallowed(url)], day, blocked, links._closed)
@@ -412,7 +432,7 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
                          found_by='Public jobs search')
             candidates.setdefault(board_key(board), board)
         agent_reasons = {row['url'].split('#', 1)[0]: row['reason'] for row in hits.get('agent_search', [])
-                         if not careers.is_lead(row['url']) and not read_disallowed(row['url'])}
+                         if not is_lead(row['url']) and not read_disallowed(row['url'])}
         if agent_reasons:
             def read_agent_page(url):
                 answer = polite(url)

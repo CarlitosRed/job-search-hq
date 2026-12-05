@@ -85,7 +85,9 @@ Set provider, country, locale, LinkedIn path, and per-engine `enabled` flags in 
 }
 ```
 
-Brave, Adzuna, Jooble and Careerjet are off until their credentials are supplied. Remotive, Remote OK, Arbeitnow, employer careers pages, the configured board readers, Workable, Himalayas and Jobicy are enabled for review by default. Set an engine’s `enabled` to `false` to switch it off. Engine IDs include `careers_page`, `configured_boards`, `workday`, `workable_search`, `himalayas`, `jobicy`, `remotive`, `remoteok` and `arbeitnow`.
+Brave, Adzuna, Jooble and Careerjet are off until their credentials are supplied. Remotive, Remote OK, Arbeitnow, RSS and Atom feeds, jobsdato, employer careers pages, the configured board readers, Workable, Himalayas and Jobicy are enabled for review by default. Set an engine’s `enabled` to `false` to switch it off. Engine IDs include `careers_page`, `configured_boards`, `workday`, `workable_search`, `himalayas`, `jobicy`, `remotive`, `remoteok`, `arbeitnow`, `rss_feeds` and `jobsdato`.
+
+The RSS and Atom engine starts with CafeRemote. To replace or extend the feed list, set `search_engines.rss_feeds.urls` in `settings.json`. Use an empty list to skip feed requests. The engine reads up to six feeds per run. jobsdato uses the planned role and place queries for up to six searches per run. Both use publication dates within the last 14 days to select leads for employer-site confirmation.
 
 The optional `agent_search` engine is off by default. It uses OpenAI web search on the profile's own API account or eligible ChatGPT plan. The employer's posting must pass HQ's review checks before it appears in **To review**. [Set up the search agent](SETUP.md#optional-openai-search-agent).
 

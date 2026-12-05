@@ -12,7 +12,8 @@ ATS = {'boards.greenhouse.io': 'greenhouse', 'job-boards.greenhouse.io': 'greenh
        'jobs.ashbyhq.com': 'ashby', 'api.ashbyhq.com': 'ashby', 'apply.workable.com': 'workable',
        'jobs.smartrecruiters.com': 'smartrecruiters', 'careers.smartrecruiters.com': 'smartrecruiters'}
 LEAD_HOSTS = ('adzuna.com', 'jooble.org', 'careerjet.com', 'jobviewtrack.com', 'remotive.com', 'remoteok.com',
-              'arbeitnow.com', 'linkedin.com', 'himalayas.app', 'jobicy.com', 'jobs.workable.com',
+              'arbeitnow.com', 'caferemote.com', 'jobsdato.com', 'linkedin.com', 'himalayas.app', 'jobicy.com',
+              'jobs.workable.com',
               'indeed.com', 'glassdoor.com', 'ziprecruiter.com', 'talent.com')
 CHALLENGE = re.compile(r'\bcaptcha\b|verify (?:that )?you are human|checking your browser|'
                        r'just a moment|access denied|sign in to (?:view|continue)|'
