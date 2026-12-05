@@ -659,6 +659,7 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
             raw['_page_offset'] = offset
             raw['_posted'] = posted = workday_date(raw.get('postedOn'), today)
             raw['_date_source'] = 'workday-about' if posted else ''
+            raw['_workday_list_30_plus'] = clean_text(listing.get('postedOn'), 100).casefold() == 'posted 30+ days ago'
             listing_text = clean_text(' '.join(
                 ' '.join(str(part) for part in value) if isinstance(value, list) else str(value)
                 for key, value in listing.items() if key not in ('externalPath', 'postedOn')

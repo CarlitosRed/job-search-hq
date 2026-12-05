@@ -613,6 +613,8 @@ def run(profile, fetch, backlog, today, mark_landed=False, wait=2, *, search_fet
                     if shadow:
                         job['open'] = raw.get('isListed') is not False
                         job['board'] = company['board']
+                        if is_workday and raw.get('_workday_list_30_plus'):
+                            job['workday_list_30_plus'] = True
                     if is_workday:
                         if exclusion_reason(profile, job):
                             counts['excluded'] += 1

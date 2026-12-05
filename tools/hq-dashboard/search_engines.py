@@ -167,9 +167,11 @@ def public_hits(rows, options, name):
 
 def queries_for(name, plan, profile):
     rows = [row for row in plan['queries'] if row['engine'] == name]
-    if not rows:
-        rows = plan['queries'] or native_plans(profile)
-    return list({(row['words'], row['place']): row for row in rows}.values())
+    unique = {}
+    for row in [*(rows or plan['queries']), *native_plans(profile)]:
+        key = (row['words'].casefold(), row['place'].casefold())
+        unique.setdefault(key, row)
+    return list(unique.values())
 
 
 def board_key(board):
@@ -284,10 +286,15 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
          board_reads=None, jobicy_pages=None, allowed=lambda text, **kwargs: True, stopped=None,
          profile_root=None, agent_http=None, usage=None, run_id=None, agent_feedback=(), agent_allowed=None):
     owner = profile['id']
+
+    def permitted_queries(name):
+        return [row for row in queries_for(name, plan, profile)
+                if allowed(row['words']) and (not row['place'] or allowed(row['place']))]
+
     if registry is not None:
         results = []
         for name, reader in registry.items():
-            jobs = reader(queries_for(name, plan, profile))
+            jobs = reader(permitted_queries(name))
             results.append((name, '', jobs, len(jobs), ''))
         return results
     api = api or api_request
@@ -311,8 +318,7 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
                 reason = 'The API key, account ID or supported provider setting is missing.'
             batches.append((name, '', [], 0, reason))
             continue
-        queries = [row for row in queries_for(name, plan, profile)
-                   if allowed(row['words']) and (not row['place'] or allowed(row['place']))]
+        queries = permitted_queries(name)
         if name == 'agent_search':
             found, reason = [], ''
             root = Path(profile_root) if profile_root is not None else search.settings.data_root()
@@ -518,8 +524,7 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
             batches.append((name, '', [], 0, 'This engine is switched off.'))
             continue
         module = load(name)
-        queries = [row for row in queries_for(name, plan, profile)
-                   if allowed(row['words']) and (not row['place'] or allowed(row['place']))]
+        queries = permitted_queries(name)
         try:
             result = module.read(legacy, queries, options_for(settings, name))
         except (OSError, ValueError, KeyError, TypeError):
@@ -553,7 +558,7 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
                 if board_reads is not None and answered:
                     board_reads.extend(readings)
             else:
-                jobs, count = extra_rows(board, queries_for('careers_page', plan, profile), direct_api, day)
+                jobs, count = extra_rows(board, permitted_queries('careers_page'), direct_api, day)
                 answered, reason = True, ''
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             answered, count, jobs = False, 0, []
