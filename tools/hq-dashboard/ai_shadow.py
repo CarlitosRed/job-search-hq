@@ -376,8 +376,9 @@ def fact_reason(profile, job, day, *, filters=()):
                   and job.get('date_source') in DATE_SOURCES and posted <= day.isoformat())
     if not known_date and not job.get('workday_list_30_plus'):
         return 'The employer posting date could not be confirmed.'
-    if not known_date or (day - date.fromisoformat(posted)).days > 14:
-        return 'The employer posting is older than 14 days.'
+    window = search.boards.REVIEW_WINDOW_DAYS
+    if not known_date or (day - date.fromisoformat(posted)).days > window:
+        return f'The employer posting is older than {window} days.'
     if not any(titles for _, titles, _ in search.lane_matches(profile, job['title'], '')):
         return 'The title does not match a role in your profile.'
     reason = search.exclusion_reason(profile, job)
@@ -386,7 +387,8 @@ def fact_reason(profile, job, day, *, filters=()):
     place, _ = search.place_facts(profile, job)
     rules = profile['work_rules']
     relocation = rules.get('relocation_wish') and search.offers_help(job['description'])
-    if place != 'ok' and not (place != 'out' and relocation):
+    if (search.hide_unconfirmed_place(profile, place, job['description'])
+            or place != 'ok' and not (place != 'out' and relocation)):
         return 'The place where you can work could not be confirmed.'
     return extra_filter_reason(job, filters)
 

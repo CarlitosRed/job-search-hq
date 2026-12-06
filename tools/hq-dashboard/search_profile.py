@@ -121,6 +121,8 @@ def load(path):
     for key in ('relocation_wish', 'sponsorship_needed'):
         if not isinstance(rules.get(key), bool):
             problems.append('work_rules.' + key + ' must be true or false.')
+    if 'show_unconfirmed_places' in rules and not isinstance(rules['show_unconfirmed_places'], bool):
+        problems.append('work_rules.show_unconfirmed_places must be true or false.')
     search = obj(profile.get('search'), 'search')
     sources = items(search.setdefault('search_sources', []), 'search.search_sources')
     if any(source not in SEARCH_SOURCES for source in sources):

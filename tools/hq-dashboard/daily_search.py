@@ -111,15 +111,24 @@ def place_facts(profile, job):
 
 
 # Rule 2 (spec 06 ranking and landing rules, 2026-11-14)
-def offers_help(description):
+def offers_help(description, *, check_relocation_refusals=False):
     help_phrases = ('relocation', 'relocation package', 'relocation assistance', 'relocation support',
                     'visa sponsorship', 'sponsor a visa', 'sponsor your visa', 'will sponsor',
                     'we sponsor', 'provide visa sponsorship')
     refusals = ('no visa sponsorship', 'unable to sponsor', 'without sponsorship')
+    if check_relocation_refusals:
+        refusals += ('no relocation', 'without relocation assistance', 'relocation is not offered',
+                     'relocation is not available', 'relocation is not provided', 'relocation will not be provided')
     sentences = re.split(r'(?<=[.!?])\s+|[\r\n]+', description)
     return any(not any(boards.phrase_matches(phrase, sentence) for phrase in refusals) and
                any(boards.phrase_matches(phrase, sentence) for phrase in help_phrases)
                for sentence in sentences)
+
+
+def hide_unconfirmed_place(profile, place, description):
+    rules = profile.get('work_rules', {})
+    return (rules.get('show_unconfirmed_places') is False and place == 'check'
+            and not (rules.get('relocation_wish') and offers_help(description, check_relocation_refusals=True)))
 
 
 def rank(profile, job):
@@ -285,9 +294,9 @@ def refresh_search_facts(db, profile, today, previous, saved, employer_keys, win
                        (json.dumps(old, ensure_ascii=False), profile['id'], key))
 
 
-def lane_queries(profile):
+def lane_queries(profile, fields=('titles', 'duties')):
     lanes = profile['goals']['lanes']
-    return distinct(' '.join(phrase.split()) for field in ('titles', 'duties')
+    return distinct(' '.join(phrase.split()) for field in fields
                     for group in zip_longest(*(lane[field] for lane in lanes), fillvalue='')
                     for phrase in group if len(phrase.strip()) <= 300)
 
@@ -345,6 +354,8 @@ def landing_set(profile, waiting):
     # Rule 1 (spec 06 ranking and landing rules, 2026-11-14)
     copies = {}
     for job in sorted(waiting, key=order):
+        if hide_unconfirmed_place(profile, job['place'], job['description']):
+            continue
         key = (job['company'], job_key('', job['title'])[1])
         copies.setdefault(key, job)
     ranked = list(copies.values())
@@ -381,7 +392,8 @@ def landing_set(profile, waiting):
     for job in ranked:
         (reachable if job['place'] == 'ok' or offers_help(job['description']) else rest).append(job)
     fill(reachable)
-    fill(rest)
+    if profile['work_rules'].get('show_unconfirmed_places', True):
+        fill(rest)
     selected.sort(key=order)
     for job in selected[:search['judge_budget']]:
         job['judge'] = True
@@ -445,7 +457,7 @@ def boards_read(result):
 
 
 def run(profile, fetch, backlog, today, mark_landed=False, wait=2, *, search_fetch=None, tracker=None,
-        discovery_fetch=None, review_queries=None, review_reads=None, jobicy_pages=None):
+        discovery_fetch=None, review_queries=None, review_reads=None, jobicy_pages=None, workday_titles=()):
     """Fetch and rank all candidates; return a landing set without importing it."""
     if isinstance(today, str):
         today = date.fromisoformat(today)
@@ -553,7 +565,8 @@ def run(profile, fetch, backlog, today, mark_landed=False, wait=2, *, search_fet
                                known_links={link: None if expired else job.get('workday_list_fingerprint')
                                             for link, (job, expired) in known.items()},
                                detail_first=detail_first, failed_details=failed_details,
-                               countries=None if worldwide else countries, saved_facets=facets, queue=queue)
+                               countries=None if worldwide else countries, saved_facets=facets, queue=queue,
+                               review=shadow, search_titles=workday_titles)
 
                 def read(deadline, company=company, detail_match=detail_match, options=options):
                     return boards.board_rows(company, fetch, detail_match, today, run_deadline=deadline, **options)

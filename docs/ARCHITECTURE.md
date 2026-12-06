@@ -50,6 +50,10 @@ Put the app in a folder named `app` inside your data folder, then create an empt
 
 `tools/hq-dashboard/daily_search.py --output today.json` reads the data folder's `profile.json` (or `--profile P`) and its public boards into a SQLite backlog (default `work/search-backlog.sqlite3` in the data folder) and a new JSON landing set; `--backlog B` overrides the backlog path and `--mark-landed` records a successful landing. The Search tab uses the same Greenhouse, Lever, Ashby and Workday board adapters and profile path. The command does not schedule itself or import the landing set into the tracker.
 
+Set `work_rules.show_unconfirmed_places` to `false` in your profile to keep jobs with unconfirmed work locations out of daily landing. Jobs already on your tracker are still judged. Jobs with relocation or sponsorship help can still qualify when `work_rules.relocation_wish` is `true`. The setting is optional. Omitting it or setting it to `true` preserves the existing selection rules. AI review requires a confirmed location or help with relocation or sponsorship when relocation is enabled.
+
+Workday review searches target the last 14 days. On large boards they check the first page of results for profile title queries, then continue the unfiltered scan in bounded segments. Set `newest_first` to `true` on a Workday company only if you have verified its order. That lets review searches stop after a full page beyond the date window and its order margin. Other boards keep a paging cursor.
+
 `tools/tracker/land_search.py --snapshot today.json` previews landing into the standing `Daily search` sheet; `--apply` commits rows and posting links together in the SQLite tracker, then marks linked jobs landed in the backlog and refreshes the Excel mirror. It validates the whole snapshot first, backs up the database before writing, and safely retries known postings without adding copies; `--tracker` and `--backlog` override the data folder's `work` paths.
 
 | Location | Contents |

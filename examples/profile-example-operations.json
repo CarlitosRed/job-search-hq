@@ -18,6 +18,7 @@
     "remote_regions": ["Silver Archipelago", "Worldwide"],
     "work_modes": ["remote", "hybrid"],
     "relocation_wish": false,
+    "show_unconfirmed_places": true,
     "sponsorship_needed": true
   },
   "search": {

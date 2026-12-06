@@ -48,6 +48,10 @@ _HOST_SLOTS = {}
 _WORKDAY_SLOT = threading.Lock()
 WORKDAY_PAGE_SIZE = 20
 WORKDAY_DETAIL_LIMIT = 40
+WORKDAY_LARGE_BOARD = 2000
+WORKDAY_REVIEW_PAGE_LIMIT = 40
+WORKDAY_TITLE_PROBE_LIMIT = 8
+REVIEW_WINDOW_DAYS = 14
 SEARCH_WINDOW_DAYS = 45
 WORKDAY_ORDER_MARGIN_DAYS = 7
 STOP_WORDS = {'the', 'and', 'or', 'for', 'with', 'jobs', 'job', 'roles', 'role', 'to', 'in', 'a', 'an'}
@@ -362,7 +366,8 @@ class WorkdayQueue:
 
 def board_rows(source, fetch=fetch_json, detail_match=None, today=None, home_first=None, *,
                start_offset=0, page_pause=None, board_budget=None, run_deadline=None, known_links=None,
-               detail_first=False, failed_details=None, countries=None, saved_facets=None, queue=None):
+               detail_first=False, failed_details=None, countries=None, saved_facets=None, queue=None,
+               review=False, search_titles=()):
     """Shared board adapters; detail_match gates the bounded Workday detail reads."""
     url = source_url(source)
     provider = source['provider']
@@ -382,7 +387,7 @@ def board_rows(source, fetch=fetch_json, detail_match=None, today=None, home_fir
             board_budget = defaults['workday_board_budget_seconds']
     reader = workday_rows(source, url, fetch, detail_match, today, home_first,
                           start_offset, page_pause, board_budget, run_deadline, known_links,
-                          detail_first, failed_details, countries, saved_facets, queue)
+                          detail_first, failed_details, countries, saved_facets, queue, review, search_titles)
     if queue is not None:
         return reader
     with _WORKDAY_SLOT:
@@ -394,7 +399,7 @@ def board_rows(source, fetch=fetch_json, detail_match=None, today=None, home_fir
 
 def workday_rows(source, url, fetch, detail_match, today, home_first,
                  start_offset, page_pause, board_budget, run_deadline, known_links,
-                 detail_first, failed_details, countries, saved_facets, queue):
+                 detail_first, failed_details, countries, saved_facets, queue, review, search_titles):
     # Legacy entries only contain IDs. Discover again unless the cache proves coverage.
     if not (countries and saved_facets and saved_facets.get('countries') == sorted(countries)
             and saved_facets.get('filter')):
@@ -404,8 +409,9 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
     rows, offset, total = BoardRows(), start_offset, None
     known_links = known_links or {}
     today = today or date.today()
-    cutoff = (today - timedelta(days=SEARCH_WINDOW_DAYS)).isoformat()
-    stop_before = (today - timedelta(days=SEARCH_WINDOW_DAYS + WORKDAY_ORDER_MARGIN_DAYS)).isoformat()
+    window = REVIEW_WINDOW_DAYS if review else SEARCH_WINDOW_DAYS
+    cutoff = (today - timedelta(days=window)).isoformat()
+    stop_before = (today - timedelta(days=window + WORKDAY_ORDER_MARGIN_DAYS)).isoformat()
     started = time.monotonic()
     deadline = started + board_budget
     budget = 'board'
@@ -422,9 +428,10 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
     rows.page = start_offset // WORKDAY_PAGE_SIZE
     problem = None
     date_limited = False
-    newest_first = source.get('newest_first', True)
+    newest_first = source.get('newest_first', not review)
     probed_details = {}
     matches = []
+    matched_links = set()
     detail_problem = None
     detail_slots = details_read = 0
     applied = saved_facets['filter'] if saved_facets else {}
@@ -432,6 +439,7 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
     rediscovery_error = None
     list_finished = False
     no_country_jobs = False
+    large_review = False
 
     def budget_error(status=None):
         return WorkdayReadLimit(f'reached the {budget} time budget', status)
@@ -515,6 +523,8 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
         else:
             raw['_details_pending'] = True
             matches.append(raw)
+        if review:
+            matched_links.add(raw['_link'])
 
     def priority(raw):
         place = raw.get('locationsText', '')
@@ -554,10 +564,15 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
             place = clean_text(place, 291) + ' · Remote'
         raw['locationsText'] = place
 
+    def likely_old(raw):
+        return raw['_workday_list_30_plus'] or bool(raw['_posted'] and raw['_posted'] < cutoff)
+
+    def detail_order(raw):
+        return review and likely_old(raw), rows.failed_details.get(raw['_link'], ''), raw['_link'] in known_links, priority(raw)
+
     def enrich(pending):
         nonlocal detail_slots, detail_problem
-        ordered = sorted(pending, key=lambda raw: (rows.failed_details.get(raw['_link'], ''),
-                                                   raw['_link'] in known_links, priority(raw)))
+        ordered = sorted(pending, key=detail_order)
         for raw in ordered[:WORKDAY_DETAIL_LIMIT - detail_slots]:
             link = raw['_link']
             detail_slots += 1
@@ -571,6 +586,38 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
                 detail_problem = error
                 break
             apply_detail(raw, probed_details[link])
+
+    def append_listings(page, page_offset, *, probe=False):
+        parsed = []
+        for listing in page:
+            if not isinstance(listing, dict):
+                rows.skipped_rows += 1
+                continue
+            raw = dict(listing)
+            raw['title'] = clean_text(raw.get('title'), 200)
+            path = raw.get('externalPath', '')
+            if not isinstance(path, str) or not re.fullmatch(r'/job/[A-Za-z0-9_/%.-]+', path) or '..' in path or '%' in path:
+                rows.skipped_rows += 1
+                continue
+            raw['_link'] = safe_link(f"https://{source['host']}/{source['site']}" + path)
+            if not raw['_link']:
+                rows.skipped_rows += 1
+                continue
+            raw['_page_offset'] = page_offset
+            raw['_posted'] = posted = workday_date(raw.get('postedOn'), today)
+            raw['_date_source'] = 'workday-about' if posted else ''
+            raw['_workday_list_30_plus'] = clean_text(raw.get('postedOn'), 100).casefold() == 'posted 30+ days ago'
+            raw['description'] = clean_text(' '.join(
+                ' '.join(str(part) for part in value) if isinstance(value, list) else str(value)
+                for key, value in listing.items() if key not in ('externalPath', 'postedOn')
+            ), 20000)
+            parsed.append(raw)
+            if raw['_link'] in matched_links:
+                continue
+            collect_match(raw)
+            if not probe or raw.get('_details_pending') or raw.get('_details_cached'):
+                rows.append(raw)
+        return parsed
 
     while True:
         defer_fallback = False
@@ -641,32 +688,8 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
         rows.pages_read += 1
         rows.page = offset // WORKDAY_PAGE_SIZE + 1
         rows.rows_read += len(page)
-        page_start = len(rows)
-        for listing in page:
-            if not isinstance(listing, dict):
-                rows.skipped_rows += 1
-                continue
-            raw = dict(listing)
-            raw['title'] = clean_text(raw.get('title'), 200)
-            path = raw.get('externalPath', '')
-            if not isinstance(path, str) or not re.fullmatch(r'/job/[A-Za-z0-9_/%.-]+', path) or '..' in path or '%' in path:
-                rows.skipped_rows += 1
-                continue
-            raw['_link'] = safe_link(f"https://{source['host']}/{source['site']}" + path)
-            if not raw['_link']:
-                rows.skipped_rows += 1
-                continue
-            raw['_page_offset'] = offset
-            raw['_posted'] = posted = workday_date(raw.get('postedOn'), today)
-            raw['_date_source'] = 'workday-about' if posted else ''
-            raw['_workday_list_30_plus'] = clean_text(listing.get('postedOn'), 100).casefold() == 'posted 30+ days ago'
-            listing_text = clean_text(' '.join(
-                ' '.join(str(part) for part in value) if isinstance(value, list) else str(value)
-                for key, value in listing.items() if key not in ('externalPath', 'postedOn')
-            ), 20000)
-            raw['description'] = listing_text
-            rows.append(raw)
-            collect_match(raw)
+        page_rows = append_listings(page, offset)
+        large_review = large_review or review and reported > WORKDAY_LARGE_BOARD
         offset += len(page)
         list_finished = len(page) < WORKDAY_PAGE_SIZE if total is None else offset >= total
         if defer_fallback and (not list_finished or matches):
@@ -675,7 +698,30 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
                 if not list_finished:
                     problem = budget_error()
                 break
-        if detail_first and rows.pages_read == 1:
+        if large_review and rows.pages_read == 1:
+            # Seed matches before the long unfiltered scan. The ordinary cursor still
+            # advances independently for titles the employer's search doesn't return.
+            if not rows.start_offset:
+                for title in search_titles[:WORKDAY_TITLE_PROBE_LIMIT]:
+                    try:
+                        pause(page_pause)
+                        result = yield from request('POST', url, {'appliedFacets': applied, 'limit': WORKDAY_PAGE_SIZE,
+                                                                 'offset': 0, 'searchText': title})
+                    except BoardReadError as error:
+                        if error.status not in (400, 422):
+                            problem = error
+                            break
+                        continue
+                    hits = result.get('jobPostings') if isinstance(result, dict) else None
+                    if isinstance(hits, list) and len(hits) <= WORKDAY_PAGE_SIZE:
+                        append_listings(hits, rows.start_offset, probe=True)
+            if problem:
+                break
+            yield from enrich([raw for raw in matches if not likely_old(raw)])
+            if detail_problem:
+                problem = detail_problem
+                break
+        elif detail_first and rows.pages_read == 1:
             # Enrich the replayed page before paging consumes the day's budget.
             # Previously failed postings wait for untried matches on later pages.
             yield from enrich([raw for raw in matches if raw['_link'] not in rows.failed_details])
@@ -686,11 +732,10 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
         if list_finished:
             break
         # A skipped row leaves the page's newest date uncertain.
-        if total is not None and newest_first and len(rows) - page_start == len(page):
-            page_rows = rows[page_start:]
+        if total is not None and newest_first and len(page_rows) == len(page) and (not review or len(page) == WORKDAY_PAGE_SIZE):
             dates = [raw['_posted'] for raw in page_rows]
             newest = max(dates) if all(dates) else ''
-            if all(clean_text(raw.get('postedOn'), 100).casefold() == 'posted 30+ days ago' for raw in page_rows):
+            if all(raw['_workday_list_30_plus'] for raw in page_rows):
                 last = page_rows[-1]
                 try:
                     if last.get('_details_failed'):
@@ -710,6 +755,9 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
             if newest and newest < stop_before:
                 date_limited = True
                 break
+        if large_review and rows.pages_read >= WORKDAY_REVIEW_PAGE_LIMIT:
+            problem = WorkdayReadLimit('paused this large board', 200)
+            break
 
     if not detail_problem:
         pending_matches = [raw for raw in matches if raw.get('_details_pending')]
@@ -745,8 +793,12 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
     reasons = []
     if problem:
         reasons.append(read_reason('Workday', problem.explanation, problem.status, rows.page, total_pages, rows.rows_read))
+        if problem.status == 429:
+            reasons.append('This board will be retried on the next search.')
+        elif large_review and rows.pages_read >= WORKDAY_REVIEW_PAGE_LIMIT:
+            reasons.append('Workday will resume paging on the next day.')
     elif date_limited:
-        reasons.append(f'Workday: finished postings from the last {SEARCH_WINDOW_DAYS} days after page {rows.page} of {total_pages}.')
+        reasons.append(f'Workday: finished postings from the last {window} days after page {rows.page} of {total_pages}.')
     elif no_country_jobs:
         reasons.append(f'No postings listed for {next(iter(countries.values()))}.')
     elif rows.start_offset and not pending:
