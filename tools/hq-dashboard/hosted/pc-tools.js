@@ -239,6 +239,7 @@ const REVIEW_FILTERS={
  years_minimum:'Minimum years asked',years_maximum:'Maximum years asked',
  title_drop:'Drop titles containing',title_keep:'Keep titles containing',place_words:'Places containing'
 };
+const REVIEW_FIT_LABELS={fit:'Fit',stretch:'Stretch',not_checked:'Not checked yet',out_of_reach:'Out of reach'};
 
 async function pcReviewSave(path,payload){
  const status=$('#to-review-status'),section=$('#v-to-review');
@@ -247,7 +248,8 @@ async function pcReviewSave(path,payload){
  try{
   const result=await pcFetch('/api/to-review/'+path,{method:'POST',headers:{'Content-Type':'application/json'},
    body:JSON.stringify(payload)});
-  const message=path==='filter'?'Filter choice saved.':result.answered===1?'1 answer saved.':result.answered+' answers saved.';
+  const message=path==='restore'?'Job restored to review.':path==='filter'?'Filter choice saved.':
+   result.answered===1?'1 answer saved.':result.answered+' answers saved.';
   await pcReviewRefresh(message);
   status.tabIndex=-1;
   status.focus();
@@ -277,6 +279,7 @@ async function pcReviewRefresh(message=''){
     <p>${esc(job.place_text)} · Posted <time datetime="${esc(job.posted_on)}">${esc(job.posted_on)}</time></p>
     <p>Found by ${source?`<a href="${esc(source)}" target="_blank" rel="noopener noreferrer">${esc(job.found_by)}</a>`:esc(job.found_by || 'Employer search')}</p>
     ${job.agent_reason?`<p>Search agent’s reason: ${esc(job.agent_reason)}</p>`:''}
+    ${job.fit_check?`<p><strong>${esc(REVIEW_FIT_LABELS[job.fit_check])}</strong>${job.fit_check==='not_checked'?'':' · '+esc(job.fit_reason)}</p>`:''}
     ${job.repost_note?`<p>${esc(job.repost_note)}</p>`:''}
     ${link?`<p><a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Open posting <span class="sr">(opens a new tab)</span></a></p>`:''}
     <label><input type="checkbox" class="review-check"> Check ${esc(job.title)} for a bulk answer</label>
@@ -303,8 +306,16 @@ async function pcReviewRefresh(message=''){
    card.className='review-posting';
    const link=pcSearchLink(job.link);
    card.innerHTML=`<h2>${esc(job.title)} · ${esc(job.company)}</h2>
-    <p>${esc(job.reason)}</p>
+    <p>${job.fit_check==='out_of_reach'?'<strong>Out of reach</strong> · ':''}${esc(job.reason)}</p>
     ${link?`<p><a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Open posting <span class="sr">(opens a new tab)</span></a></p>`:''}`;
+   if(job.fit_check==='out_of_reach'){
+    const restore=document.createElement('button');
+    restore.className='btn ghost';
+    restore.type='button';
+    restore.textContent='Restore to review';
+    restore.onclick=()=>pcReviewSave('restore',{identity:job.identity});
+    card.append(restore);
+   }
    filteredJobs.append(card);
   }
   filtered.hidden=false;

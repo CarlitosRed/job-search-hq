@@ -41,6 +41,7 @@ PLAN_SCHEMA = fields(
 )
 DATE_SOURCES = (*search.profiles.PROVIDERS, search.workable.SOURCE, 'careers_page',
                 'workable', 'smartrecruiters', 'amazon', 'tracker_replay')
+NOT_CHECKED = ('not_checked', 'Not checked yet.')
 
 
 @contextmanager
@@ -414,56 +415,109 @@ def review_identity(job):
     return json.dumps(search.job_key(job['company'], job['title']), ensure_ascii=False)
 
 
-def enqueue(profile, day, backlog, tracker, batches, *, run_id=None, replay=False, profile_root=None):
+def review_candidates(db, profile, day, ordered, repeat):
+    owner = profile['id']
+    filters = active_filters(db, owner)
+    skipped = {ref for company, title, link in db.execute("""SELECT company,title,link FROM choice_signals
+               WHERE profile_id=? AND value='skip'""", (owner,)) for ref in posting_refs(company, title, link)}
+    existing, saved, seen = {}, {}, set()
+    for identity, body, posted, answer, pending in db.execute("""SELECT identity,body,posted_on,answer_id,pending_yes
+            FROM review_items WHERE profile_id=?""", (owner,)):
+        previous = json.loads(body)
+        saved[identity] = (previous, posted, answer, pending)
+        if answer is None:
+            for ref in posting_refs(previous['company'], previous['title'], previous['link']):
+                existing[ref] = identity
+    for position, (index, original) in enumerate(ordered):
+        job = dict(original)
+        reason = fact_reason(profile, job, day)
+        repost = ''
+        if not reason:
+            reason, repost = repeat(job)
+        refs = posting_refs(job['company'], job['title'], job['link'])
+        identity = review_identity(job)
+        if not reason and skipped.intersection(refs):
+            reason = search.SKIPPED
+        if not reason and (seen.intersection(refs) or any(existing.get(ref, identity) != identity for ref in refs)):
+            reason = search.SEARCH_COPY
+        write = not reason
+        if write:
+            seen.update(refs)
+            if repost:
+                job.update(repost_note=repost, repost_date=job['posted_on'])
+            reason = extra_filter_reason(job, filters)
+            if identity in saved:
+                previous, posted, answer, pending = saved[identity]
+                write = not pending and ((answer is None and job['posted_on'] >= posted)
+                                         or (job['posted_on'] > posted and repost))
+                if not write and not reason:
+                    reason = 'A newer posting or a review decision is already saved for this job.'
+                if previous.get('fit_restored') and previous['link'] == job['link'] and posted == job['posted_on']:
+                    job.update(fit_restored=True, fit_check='stretch', fit_reason=previous['fit_reason'])
+        yield position, index, identity, job, reason, write
+
+
+def check_candidate(profile, job, evidence, roles, choices, day, usage, run_id, complete, limit):
+    if not job.get('description', '').strip():
+        return NOT_CHECKED
+    posting = dict(job, place=job.get('place_text', ''))
+    prompt = judge.build_prompt(posting, profile, evidence, roles, review_choices=choices)
+    request_id = uuid4().hex
+    stamp = day.isoformat()
+    if not judge._spend(usage, profile['id'], stamp, 'review-fit:' + run_id, request_id, limit=limit):
+        return NOT_CHECKED
+    try:
+        answer = complete(prompt, judge.REVIEW_SCHEMA)
+        return judge.assess_review(answer, evidence, posting, roles, day)
+    except Exception:
+        judge._spend(usage, profile['id'], stamp, 'review-fit:' + run_id, request_id, failure=True)
+        return NOT_CHECKED
+
+
+def enqueue(profile, day, backlog, tracker, batches, *, run_id=None, replay=False, profile_root=None,
+            evidence=None, usage=None, complete=None):
     owner = profile['id']
     run_id = run_id or day.isoformat()
     repeat = tracker_history(tracker, owner, backlog, day, profile_root=profile_root, replay=replay)
-    seen, kept = set(), 0
+    kept = 0
     # Prefer the newest validated publication when several engines found the same role.
     batches = list(batches)
     ordered = sorted(((index, job) for index, (_, _, jobs, _, _) in enumerate(batches) for job in jobs),
                      key=lambda pair: pair[1].get('posted_on') or '', reverse=True)
     counts = [Counter() for _ in batches]
     available = Counter()
+    checks = {}
+    limit = profile['search'].get('judge_budget', 0)
+    judging = not replay and evidence and complete is not None and limit > 0
+    if judging:
+        usage = usage or Path(backlog).with_name('ai-usage.sqlite3')
+    if judging and judge.usage_used(usage, owner, day) < limit:
+        with database(backlog) as db:
+            candidates = list(review_candidates(db, profile, day, ordered, repeat))
+        choices = [choice for choice in recent_choices(backlog, tracker, owner, day, profile_root=profile_root)
+                   if choice['value'] in ('keep', 'skip')][:20]
+        roles = judge.work_history(profile, evidence)
+        # The owner can read and answer the queue while the model is working.
+        used = judge.usage_used(usage, owner, day)
+        for position, _, _, job, reason, write in candidates:
+            if write and not reason and not job.get('fit_restored') and used < limit:
+                checks[position] = check_candidate(profile, job, evidence, roles, choices, day,
+                                                   usage, run_id, complete, limit)
+                used = judge.usage_used(usage, owner, day)
     with database(backlog) as db:
         db.execute('DELETE FROM review_hidden WHERE profile_id=? AND run_id=?', (owner, run_id))
-        filters = active_filters(db, owner)
-        skipped = {ref for company, title, link in db.execute("""SELECT company,title,link FROM choice_signals
-                   WHERE profile_id=? AND value='skip'""", (owner,)) for ref in posting_refs(company, title, link)}
-        existing = {}
-        for identity, body in db.execute("SELECT identity,body FROM review_items WHERE profile_id=? AND answer_id IS NULL",
-                                         (owner,)):
-            previous = json.loads(body)
-            for ref in posting_refs(previous['company'], previous['title'], previous['link']):
-                existing[ref] = identity
-        for index, job in ordered:
-            job = dict(job)
+        for position, index, identity, job, reason, write in review_candidates(db, profile, day, ordered, repeat):
             source = batches[index][0]
-            reason = fact_reason(profile, job, day)
-            repost = ''
-            if not reason:
-                reason, repost = repeat(job)
-            refs = posting_refs(job['company'], job['title'], job['link'])
-            identity = review_identity(job)
-            if not reason and skipped.intersection(refs):
-                reason = search.SKIPPED
-            if not reason and (seen.intersection(refs) or any(existing.get(ref, identity) != identity for ref in refs)):
-                reason = search.SEARCH_COPY
-            if not reason:
-                seen.update(refs)
-                if repost:
-                    job.update(repost_note=repost, repost_date=job['posted_on'])
-                reason = extra_filter_reason(job, filters)
-                written = db.execute("""INSERT INTO review_items (profile_id,identity,shown_on,posted_on,body,filter_reason)
+            if write and not reason and judging and not job.get('fit_restored'):
+                job['fit_check'], job['fit_reason'] = checks.get(position, NOT_CHECKED)
+                if job['fit_check'] == 'out_of_reach':
+                    reason = job['fit_reason']
+            if write:
+                db.execute("""INSERT INTO review_items (profile_id,identity,shown_on,posted_on,body,filter_reason)
                        VALUES (?,?,?,?,?,?) ON CONFLICT(profile_id,identity) DO UPDATE SET
                        shown_on=excluded.shown_on,posted_on=excluded.posted_on,body=excluded.body,
-                       filter_reason=excluded.filter_reason,
-                       answer_id=NULL WHERE review_items.pending_yes=0 AND
-                       ((review_items.answer_id IS NULL AND excluded.posted_on>=review_items.posted_on)
-                       OR (excluded.posted_on>review_items.posted_on AND json_extract(excluded.body,'$.repost_note') IS NOT NULL))""",
-                       (owner, identity, day.isoformat(), job['posted_on'], json.dumps(job), reason)).rowcount
-                if not written and not reason:
-                    reason = 'A newer posting or a review decision is already saved for this job.'
+                       filter_reason=excluded.filter_reason,answer_id=NULL""",
+                       (owner, identity, day.isoformat(), job['posted_on'], json.dumps(job), reason))
             if reason:
                 counts[index][reason] += 1
                 db.execute('INSERT INTO review_hidden VALUES (?,?,?,?,?)',
@@ -484,29 +538,39 @@ def enqueue(profile, day, backlog, tracker, batches, *, run_id=None, replay=Fals
 
 def review(backlog, owner, day=None, profile=None):
     day = day or date.today()
+    first_day = (day - timedelta(days=search.boards.REVIEW_WINDOW_DAYS)).isoformat()
     with database(backlog) as db:
         jobs, filters = [], active_filters(db, owner)
-        for identity, body, pending in db.execute("""SELECT identity,body,pending_yes FROM review_items
+        filtered_out = []
+        for identity, body, pending, reason in db.execute("""SELECT identity,body,pending_yes,filter_reason FROM review_items
                  WHERE profile_id=? AND answer_id IS NULL
-                 AND (pending_yes=1 OR (filter_reason='' AND posted_on BETWEEN ? AND ?))
-                 ORDER BY posted_on DESC,identity""", (owner, (day - timedelta(days=14)).isoformat(), day.isoformat())):
+                 AND (pending_yes=1 OR (posted_on BETWEEN ? AND ? AND
+                    (filter_reason='' OR json_extract(body,'$.fit_check')='out_of_reach')))
+                 ORDER BY posted_on DESC,identity""", (owner, first_day, day.isoformat())):
             job = json.loads(body)
             if not pending and profile and fact_reason(profile, job, day, filters=filters):
+                continue
+            if not pending and reason and job.get('fit_check') == 'out_of_reach':
+                filtered_out.append(dict(title=job['title'], company=job['company'], identity=identity,
+                                         link=search.boards.safe_link(job['link']), reason=reason,
+                                         fit_check='out_of_reach'))
                 continue
             row = {key: job.get(key, '') for key in
                    ('title', 'company', 'link', 'place_text', 'posted_on', 'found_by', 'repost_note', 'source_link')}
             if job.get('agent_reason'):
                 row['agent_reason'] = job['agent_reason']
+            if job.get('fit_check'):
+                row.update(fit_check=job['fit_check'], fit_reason=job['fit_reason'])
             jobs.append(dict(row, identity=identity, pending_yes=bool(pending)))
         suggestions = [dict(id=id_, kind=kind, value=value, why=why, state=state)
                        for id_, kind, value, why, state in db.execute("""SELECT id,kind,value,why,state
                         FROM review_filters WHERE profile_id=? AND state IN ('pending','approved') ORDER BY id""", (owner,))]
-        filtered_out = []
         status = db.execute("""SELECT reason FROM search_runs WHERE profile_id=? AND source='agent_search'
                               AND run_id=(SELECT run_id FROM review_latest_run WHERE profile_id=?)""",
                             (owner, owner)).fetchone()
         for body, reason in db.execute("""SELECT body,reason FROM review_hidden
-                WHERE profile_id=?1 AND source!='agent_search' AND run_id=COALESCE(
+                WHERE profile_id=?1 AND source!='agent_search' AND json_extract(body,'$.fit_check') IS NOT 'out_of_reach'
+                AND run_id=COALESCE(
                 (SELECT run_id FROM review_latest_run WHERE profile_id=?1),
                 (SELECT run_id FROM search_runs WHERE profile_id=?1 AND run_id IS NOT NULL ORDER BY rowid DESC LIMIT 1))
                 ORDER BY rowid""", (owner,)):
@@ -519,6 +583,27 @@ def review(backlog, owner, day=None, profile=None):
     if status and status[0]:
         result['agent_status'] = status[0]
     return result
+
+
+def restore_review(backlog, profile, identity, day=None):
+    if not isinstance(identity, str) or not 1 <= len(identity) <= 1000:
+        raise ValueError('Choose one job to restore.')
+    day = day or date.today()
+    owner = profile['id']
+    with database(backlog) as db:
+        row = db.execute("""SELECT body FROM review_items WHERE profile_id=? AND identity=?
+                            AND answer_id IS NULL AND pending_yes=0""", (owner, identity)).fetchone()
+        job = json.loads(row[0]) if row else {}
+        if job.get('fit_restored'):
+            return dict(ok=True)
+        if job.get('fit_check') != 'out_of_reach':
+            raise LookupError('This job is no longer in the hidden list.')
+        if fact_reason(profile, job, day, filters=active_filters(db, owner)):
+            raise LookupError('This job is no longer eligible for review.')
+        job.update(fit_check='stretch', fit_restored=True)
+        db.execute("UPDATE review_items SET body=?,filter_reason='' WHERE profile_id=? AND identity=?",
+                   (json.dumps(job), owner, identity))
+    return dict(ok=True)
 
 
 def answer_review(backlog, owner, identities, choice, reason='', *, xlsx=None, now=None, profile=None):
@@ -675,7 +760,8 @@ def run(profile, evidence, day, run_id, backlog, tracker, usage, complete, *, fe
                                board_reads=board_reads, jobicy_pages=jobicy_pages, allowed=query_guard(profile, evidence),
                                stopped=stopped, usage=usage, run_id=run_id, profile_root=profile_root,
                                agent_http=agent_http, agent_feedback=feedback, agent_allowed=agent_allowed)
-    count = enqueue(profile, day, backlog, tracker, batches, run_id=run_id, profile_root=profile_root)
+    count = enqueue(profile, day, backlog, tracker, batches, run_id=run_id, profile_root=profile_root,
+                    evidence=evidence, usage=usage, complete=complete)
     detail = f'{count} jobs ready to review.' + fallback
     if keys_error:
         detail += ' ' + keys_error

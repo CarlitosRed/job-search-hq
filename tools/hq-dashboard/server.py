@@ -731,7 +731,7 @@ def handler(app):
                     return self.send(200, {'ok': True}, headers={'Set-Cookie': 'hq_session=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0'})
                 if self.path not in ('/api/add', '/api/update', '/api/rounds', '/api/star', '/api/writes/dismiss',
                                      '/api/ai/submit', '/api/ai/link', '/api/ai/export', '/api/search/submit',
-                                     '/api/to-review/answer', '/api/to-review/filter',
+                                     '/api/to-review/answer', '/api/to-review/filter', '/api/to-review/restore',
                                      '/api/ai/cv-trim/preview', '/api/ai/cv-trim/apply',
                                      '/api/agent-settings/key', '/api/agent-settings/preferences',
                                      '/api/agent-settings/authorize', '/api/agent-settings/sign-out'):
@@ -743,7 +743,7 @@ def handler(app):
                     return self.send(400)
                 if self.path.startswith('/api/agent-settings/'):
                     return self.agent_settings(self.path.rsplit('/', 1)[1], payload)
-                if self.path in ('/api/to-review/answer', '/api/to-review/filter'):
+                if self.path in ('/api/to-review/answer', '/api/to-review/filter', '/api/to-review/restore'):
                     owner = app.review_owner(self.headers.get('Cookie', ''), payload.get('profile'))
                     if not owner:
                         return self.send(404, {'error': 'The review list is unavailable.'})
@@ -756,7 +756,9 @@ def handler(app):
                             profile = daily_run.daily_search.profiles.load(ROOT / 'profile.json')
                             if profile['id'] != owner or not profile['search']['review_queue']:
                                 return self.send(404, {'error': 'The review list is unavailable.'})
-                            if payload.get('choice') == 'yes':
+                            if self.path.endswith('/restore'):
+                                answer = daily_run.ai_shadow.restore_review(queue, profile, payload.get('identity'))
+                            elif payload.get('choice') == 'yes':
                                 with app.tracker.LOCK, app.tracker.workbook_lock(app.tracker.XLSX):
                                     answer = daily_run.ai_shadow.answer_review(
                                         queue, owner, payload.get('identities'), 'yes',
