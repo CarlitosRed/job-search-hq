@@ -196,7 +196,7 @@ def public_url(url, resolve, deadline):
 
 
 def _get(url, accept, deadline=None, with_status=False, *, agent=AGENT, stop_at_login=False,
-         include_final_url=False):
+         include_final_url=False, allow_redirects=True, accept_xml=False, languages=()):
     """GET with manual redirects, returning the final URL or status, content type, and body."""
     deadline = deadline or Deadline()
     for _ in range(MAX_HOPS + 1):
@@ -234,6 +234,9 @@ def _get(url, accept, deadline=None, with_status=False, *, agent=AGENT, stop_at_
                 conn.close()
                 return (_BOT_CHECK, '', '') if with_status else None
             redirect = code in (301, 302, 303, 307, 308)
+            if redirect and not allow_redirects:
+                conn.close()
+                return (code, '', '') if with_status else None
             location = response.getheader('Location') if redirect else None
             if location:
                 location = urljoin(url, location)
@@ -272,7 +275,10 @@ def _get(url, accept, deadline=None, with_status=False, *, agent=AGENT, stop_at_
         if redirect and location:
             url = location
             continue
-        if len(body) > MAX_BYTES or kind not in ('text/html', 'application/json', 'text/plain', 'application/xhtml+xml'):
+        supported = ('text/html', 'application/json', 'text/plain', 'application/xhtml+xml')
+        if accept_xml:
+            supported += ('application/rss+xml', 'application/xml', 'text/xml')
+        if len(body) > MAX_BYTES or kind not in supported:
             return (code, '', '') if code != 200 else None
         result = ((code if with_status else url), kind, body.decode('utf-8', 'replace'))
         return (*result, url) if include_final_url else result

@@ -99,7 +99,11 @@ class FixtureNetwork:
             ('remotive.com', '/api/remote-jobs'): {'jobs': []},
             ('remoteok.com', '/api'): [],
             ('www.arbeitnow.com', '/api/job-board-api'): {'data': []},
+            ('www.amazon.jobs', '/en/search.json'): {'jobs': []},
+            ('www.getonbrd.com', '/api/v0/search/jobs'): {'data': []},
         }
+        if method == 'GET' and request.hostname == 'www.elempleo.com' and '/ofertas-empleo/' in request.path:
+            return '<html></html>'
         key = (request.hostname, request.path)
         if method == 'GET' and key in empty_feeds:
             return empty_feeds[key]
@@ -152,7 +156,7 @@ class TwoProfiles(unittest.TestCase):
         profile = starter(persona, root)
         expected = {'configured_boards', 'workday', 'careers_page', 'workable_search', 'arbeitnow', 'rss_feeds'}
         if persona == 'ops':
-            expected.update(('himalayas', 'jobicy', 'remotive', 'remoteok'))
+            expected.update(('himalayas', 'jobicy', 'remotive', 'remoteok', 'elempleo', 'getonbrd'))
         self.assertCountEqual(profile['search']['sources'], expected)
         net = FixtureNetwork(persona)
         model_postings = []

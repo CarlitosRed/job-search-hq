@@ -312,6 +312,47 @@ def alert_details(text, languages=()):
     return details
 
 
+def absolute_day(value, languages=()):
+    """Read an absolute calendar date without interpreting age labels."""
+    value = value.strip()
+    iso = re.fullmatch(r'(\d{4}-\d{2}-\d{2})(?:[T ].*)?', value)
+    if iso:
+        try:
+            return date.fromisoformat(iso[1]).isoformat()
+        except ValueError:
+            return ''
+    match = re.fullmatch(
+        r'(?:(\d{1,2})\s+(?:de\s+)?([^\W\d_]+)\.?|([^\W\d_]+)\.?\s+(\d{1,2})),?\s+(?:de\s+)?(\d{4})',
+        value.casefold())
+    if match:
+        first, month_first, month_last, last, year = match.groups()
+        for months in values('months', languages):
+            for month, names in enumerate(months, 1):
+                if (month_first or month_last) in names.split():
+                    try:
+                        return date(int(year), month, int(first or last)).isoformat()
+                    except ValueError:
+                        return ''
+    return ''
+
+
+def alert_place(text, languages=()):
+    for line in text.splitlines():
+        key, sep, value = line.partition(':')
+        if sep and key.strip().casefold() in ('location', 'place', 'ubicación', 'localização'):
+            return value.strip()
+    return ''
+
+
+def labelled_posted_day(text, languages=()):
+    label = r'posted on|date posted|publicado(?:\s+el)?'
+    value = r'\d{4}-\d{2}-\d{2}|\d{1,2}\s+(?:de\s+)?[^\W\d_]+\.?(?:\s+de)?\s+\d{4}|[^\W\d_]+\.?\s+\d{1,2},?\s+\d{4}'
+    for match in re.finditer(rf'\b(?:{label})\s*:?\s*({value})\b', text, re.I):
+        if day := absolute_day(match[1], languages):
+            return day
+    return ''
+
+
 def feed_title(value, languages=()):
     for code in selected(languages):
         pack = PACKS.get(code)

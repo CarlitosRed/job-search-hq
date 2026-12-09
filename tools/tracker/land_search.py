@@ -71,6 +71,8 @@ def validate(snapshot, today):
     for job in snapshot['landing']:
         if not isinstance(job, dict):
             fail('each landing job must be an object.')
+        if daily_search.has_unconfirmed_date(job):
+            fail('the posting date requires employer confirmation or owner review.')
         for key in ('provider', 'company', 'posting_id', 'title', 'lane', 'link'):
             text(job.get(key), key)
         for key in ('place_text', 'description', 'place_sentence', 'date_source'):
@@ -104,9 +106,14 @@ def validate(snapshot, today):
 def row_values(job, meta, number):
     posted = 'Unknown'
     if job['posted_on']:
-        provider = {'greenhouse': 'Greenhouse', 'lever': 'Lever', 'ashby': 'Ashby', 'workday': 'Workday'}
-        label = provider.get(job['date_source'], provider.get(job['provider'], 'Employer'))
-        posted = ('about ' if job['date_source'] == 'workday-about' else '') + job['posted_on'] + f' ({label})'
+        capabilities = daily_search.preferences._sources
+        if daily_search.has_unconfirmed_date(job):
+            label = capabilities.PUBLIC_DATE_LABELS.get(job['date_source'], 'Public listing')
+            posted = f"about {job['posted_on']} ({label})"
+        else:
+            provider = {'greenhouse': 'Greenhouse', 'lever': 'Lever', 'ashby': 'Ashby', 'workday': 'Workday'}
+            label = provider.get(job['date_source'], provider.get(job['provider'], 'Employer'))
+            posted = ('about ' if job['date_source'] == 'workday-about' else '') + job['posted_on'] + f' ({label})'
     found = date.fromisoformat(job['first_seen'])
     notes = (f'Status: Availability needs checking (found {found.day} {found:%b %Y}). You have not applied.\n'
              'Place: ' +
@@ -142,7 +149,10 @@ def insert_job(storage, job, meta, identity, *, review=False):
                     n.startswith(prefix) and n[len(prefix):].isdigit()], default=0) + 1
     values = dict(zip(HEADER, row_values(job, meta, prefix + f'{sequence:02d}')))
     if review:
-        values.update(Notes='Being scored', Source=job.get('found_by') or 'Search review', **{'Agent notes': ''})
+        notes = 'Being scored'
+        if daily_search.has_unconfirmed_date(job):
+            notes += '\n' + daily_search.preferences._sources.UNCONFIRMED_DATE_NOTE
+        values.update(Notes=notes, Source=job.get('found_by') or 'Search review', **{'Agent notes': ''})
     storage.put_row('jobs', LANDING_SHEET, next_row, head, [values.get(h) for h in head], history=True)
     job_id = db.execute('SELECT id FROM jobs WHERE sheet=? AND row=?', (LANDING_SHEET, next_row)).fetchone()[0]
     db.execute('UPDATE jobs SET first_seen=?, posted_on=?, date_source=? WHERE id=?',
@@ -154,6 +164,8 @@ def insert_job(storage, job, meta, identity, *, review=False):
 
 
 def land_jobs(storage, snapshot, today, *, prefs=None):
+    if any(daily_search.review_only(job) for job in snapshot['landing']):
+        raise ValueError('This posting requires an employer-confirmed date or owner review.')
     db, meta = storage.db, snapshot['metadata']
     report = dict(ok=True, **dict.fromkeys(('added', 'merged', 'known', 'skipped_duplicates',
                                          'skipped_archived', 'skipped_old', 'marked_landed'), 0))

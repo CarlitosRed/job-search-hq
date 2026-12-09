@@ -1,0 +1,18 @@
+{
+  "items": [
+    {
+      "Id": "101",
+      "RequisitionId": 30101,
+      "Title": "Data Analyst",
+      "ExternalPostedStartDate": "2026-12-04",
+      "ExternalPostedEndDate": "2026-12-29",
+      "PrimaryLocation": "Example City",
+      "PrimaryLocationCountry": "PT",
+      "LegalEmployer": "Example Workshop",
+      "WorkplaceType": "Hybrid",
+      "ExternalDescriptionStr": "<p>Prepare business reports.</p>"
+    }
+  ],
+  "count": 1,
+  "hasMore": false
+}

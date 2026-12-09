@@ -643,12 +643,15 @@ class WorkdayReads(Base):
         self.assertEqual(len(read['seen']), 1)
         self.assertIn('2 rows skipped (no usable posting path)', read['reason'])
 
-    def test_same_day_rerun_replays_the_segment(self):
+    def test_same_day_rerun_continues_from_the_saved_cursor(self):
+        self.enrich_first_page_yesterday()
         self.failures[20] = [(429, {})] * 4
         self.run_search()
         self.calls.clear()
-        self.run_search()
+        resumed = self.run_search()['boards'][0]
         self.assertEqual(self.offsets(), [0, 20, 40])
+        self.assertEqual(resumed['rows'], 21)
+        self.assertEqual(self.saved_offsets(), (20, 0))
 
     def test_workday_report_counts_continuations(self):
         self.failures[20] = [(503, {})] * 4
@@ -935,14 +938,14 @@ class WorkdayReads(Base):
         self.assertEqual(read['worldwide']['read'], 'failed')
         self.assertEqual(result['source_errors'], [])
 
-    def test_429_rotates_hosts_doubles_cooldown_and_success_resets_it(self):
+    def test_429_keeps_each_tenants_cooldown_independent(self):
         first, second = self.country_boards()
         self.failures[first] = [(429, {}), (200, {}), (200, {}), (429, {})]
         self.failures[second] = [(429, {}), (200, {}), (200, {})]
         self.run_search()
         self.assertEqual([(path, at) for path, _, _, at in self.requests], [
-            (first, 0), (second, 30), (first, 90), (first, 90),
-            (second, 90), (second, 90), (first, 90), (second, 120), (first, 120)])
+            (first, 0), (second, 0), (first, 30), (first, 30),
+            (second, 30), (second, 30), (first, 30), (second, 30), (first, 60)])
 
     def test_retry_after_delays_that_host_without_delaying_the_other(self):
         first, second = self.country_boards()
@@ -951,17 +954,21 @@ class WorkdayReads(Base):
         self.assertEqual([(path, at) for path, _, _, at in self.requests[:4]], [
             (first, 0), (second, 0), (second, 0), (first, 50)])
 
-    def test_cooldown_cannot_use_up_run_budget_or_start_worldwide_pass(self):
+    def test_cooldown_does_not_stop_the_other_tenants_worldwide_pass(self):
         first, second = self.country_boards()
         self.profile['search']['workday_run_budget_seconds'] = 25
         self.failures[first] = [(429, {})]
         result = self.run_search()
-        self.assertEqual([path for path, _, _, _ in self.requests], [first])
-        self.assertFalse(any('worldwide' in board for board in result['boards']))
+        self.assertEqual([path for path, _, _, _ in self.requests], [first, second, second, second])
+        slow, ready = result['boards']
+        self.assertEqual(slow['read'], 'partial')
+        self.assertNotIn('worldwide', slow)
+        self.assertEqual(ready['worldwide']['read'], 'complete')
+        self.assertEqual(result['source_errors'], [])
         self.assertLess(self.elapsed, 25)
         self.requests.clear()
         self.run_search(fx.TODAY + timedelta(days=1))
-        self.assertEqual(self.requests[0][0], second)
+        self.assertEqual(self.requests[0][0], first)
 
 
 if __name__ == '__main__':

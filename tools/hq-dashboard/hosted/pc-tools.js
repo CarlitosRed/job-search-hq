@@ -281,6 +281,7 @@ async function pcReviewRefresh(message=''){
     <p>Found by ${source?`<a href="${esc(source)}" target="_blank" rel="noopener noreferrer">${esc(job.found_by)}</a>`:esc(job.found_by || 'Employer search')}</p>
     ${job.agent_reason?`<p>Search agent’s reason: ${esc(job.agent_reason)}</p>`:''}
     ${job.fit_check?`<p><strong>${esc(REVIEW_FIT_LABELS[job.fit_check])}</strong>${job.fit_check==='not_checked'?'':' · '+esc(job.fit_reason)}</p>`:''}
+    ${job.date_note?`<p>${esc(job.date_note)}</p>`:''}
     ${job.repost_note?`<p>${esc(job.repost_note)}</p>`:''}
     ${link?`<p><a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Open posting <span class="sr">(opens a new tab)</span></a></p>`:''}
     <label><input type="checkbox" class="review-check"> Check ${esc(job.title)} for a bulk answer</label>
