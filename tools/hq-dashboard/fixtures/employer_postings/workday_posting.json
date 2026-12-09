@@ -1,0 +1,37 @@
+{
+  "jobPostingInfo": {
+    "id": "0000example0000workday0000000001",
+    "title": "Agent Workflow Engineer",
+    "location": "US, CA, Santa Clara",
+    "additionalLocations": [
+      "US, Remote"
+    ],
+    "postedOn": "Posted 7 Days Ago",
+    "startDate": "2026-12-01",
+    "timeType": "Full time",
+    "jobReqId": "JR0000001",
+    "jobPostingId": "Agent-Workflow-Engineer_JR0000001",
+    "jobPostingSiteId": "ExampleCareers",
+    "country": {
+      "descriptor": "United States of America",
+      "id": "0000example"
+    },
+    "canApply": true,
+    "posted": true,
+    "jobRequisitionLocation": {
+      "descriptor": "US, CA, Santa Clara",
+      "country": {
+        "descriptor": "United States of America",
+        "id": "0000example",
+        "alpha2Code": "US"
+      }
+    },
+    "externalUrl": "https://example.wd5.myworkdayjobs.com/ExampleCareers/job/US-CA-Santa-Clara/Agent-Workflow-Engineer_JR0000001",
+    "jobDescription": "<p>Build and review AI agent workflows with the product team. Fixture text, trimmed from a public posting.</p>"
+  },
+  "hiringOrganization": {
+    "name": "Example Labs",
+    "url": ""
+  },
+  "userAuthenticated": false
+}
