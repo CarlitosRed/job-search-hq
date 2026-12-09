@@ -11,7 +11,7 @@ from email.message import Message
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError, URLError
 
 
@@ -30,6 +30,9 @@ DAY = date(2026, 12, 8)
 WORKDAY = 'https://example.wd5.myworkdayjobs.com/en-US/ExampleCareers/job/US-CA-Santa-Clara/Agent-Workflow-Engineer_JR0000001'
 WORKDAY_API = ('https://example.wd5.myworkdayjobs.com/wday/cxs/example/ExampleCareers/job/US-CA-Santa-Clara/'
                'Agent-Workflow-Engineer_JR0000001')
+WORKDAY_HOST = 'example.wd5.myworkdayjobs.com'
+WORKDAY_2 = WORKDAY.replace('JR0000001', 'JR0000002')
+WORKDAY_API_2 = WORKDAY_API.replace('JR0000001', 'JR0000002')
 ASHBY = 'https://jobs.ashbyhq.com/example/11111111-1111-4111-8111-111111111111'
 ASHBY_OLD = 'https://jobs.ashbyhq.com/example/22222222-2222-4222-8222-222222222222'
 ASHBY_UNDATED = 'https://jobs.ashbyhq.com/example/33333333-3333-4333-8333-333333333333'
@@ -175,7 +178,7 @@ class ReadPosting(unittest.TestCase):
 
     def test_removed_postings_are_closed(self):
         workday_missing = http_error(WORKDAY_API, 404)
-        cases = {WORKDAY: Api({WORKDAY_API: workday_missing}), ASHBY_GONE: Api(answers()),
+        cases = {WORKDAY: Api({WORKDAY_API: workday_missing}),
                  LEVER: Api({}), WORKABLE: Api({WORKABLE_API: http_error(WORKABLE_API, 404)})}
         for url, api in cases.items():
             with self.subTest(url=url):
@@ -187,6 +190,16 @@ class ReadPosting(unittest.TestCase):
         stopped = fixture('workday_posting.json')
         stopped['jobPostingInfo']['canApply'] = False
         self.assertEqual(self.read(WORKDAY, Api({WORKDAY_API: stopped}))['state'], 'closed')
+
+    def test_ashby_posting_missing_from_the_public_list_stays_unread(self):
+        # The public Ashby list leaves out unlisted postings, so a missing row is not proof it closed.
+        result = self.read(ASHBY_GONE, Api(answers()))
+        self.assertEqual((result['state'], result['job']), ('unread', None))
+
+    def test_unexpected_errors_stay_unread(self):
+        for error in (KeyError('x'), TypeError('x'), AttributeError('x'), RuntimeError('x')):
+            with self.subTest(error=type(error).__name__):
+                self.assertEqual(self.read(LEVER, Api({LEVER_API: error}))['state'], 'unread')
 
     def test_rate_limit_waits_as_asked_and_retries_once(self):
         api = Api({WORKDAY_API: [http_error(WORKDAY_API, 429, '3'), fixture('workday_posting.json')]})
@@ -315,10 +328,58 @@ class AgentLinks(unittest.TestCase):
         self.assertEqual(page.call_count, 0)
 
     def test_a_removed_posting_is_not_kept_and_its_host_stays_usable(self):
-        api = Api(dict(answers(), **{WORKDAY_API: http_error(WORKDAY_API, 404)}))
-        batches, (_, _, jobs, _, _) = self.search([WORKDAY, LEVER], api, Mock(side_effect=self.unreadable_pages))
-        self.assertEqual([job['provider'] for job in jobs if job.get('open')], ['lever'])
-        self.assertFalse(any('myworkdayjobs' in str(row[1]) for row in batches if row[0] == 'careers_page'))
+        api = Api(dict(answers(), **{WORKDAY_API: http_error(WORKDAY_API, 404),
+                                     WORKDAY_API_2: fixture('workday_posting.json')}))
+        batches, (_, _, jobs, _, _) = self.search([WORKDAY, WORKDAY_2, LEVER], api,
+                                                  Mock(side_effect=self.unreadable_pages))
+        self.assertEqual(sorted(job['provider'] for job in jobs if job.get('open')), ['lever', 'workday'])
+        self.assertIn(WORKDAY_API_2, api.calls)
+        self.assertNotIn(WORKDAY_HOST, [row[1] for row in batches if row[0] == 'careers_page'])
+
+    def test_rate_limit_does_not_block_the_host_for_other_postings(self):
+        api = Api(dict(answers(), **{WORKDAY_API: http_error(WORKDAY_API, 429, '1'),
+                                     WORKDAY_API_2: fixture('workday_posting.json')}))
+        batches, (_, _, jobs, _, _) = self.search([WORKDAY, WORKDAY_2], api, Mock(return_value=(404, '', '')))
+        self.assertEqual(api.calls.count(WORKDAY_API), 2)
+        self.assertIn(WORKDAY_API_2, api.calls)
+        self.assertEqual([job['provider'] for job in jobs if job.get('open')], ['workday'])
+        self.assertNotIn(WORKDAY_HOST, [row[1] for row in batches if row[0] == 'careers_page'])
+
+    def test_each_posting_is_listed_once(self):
+        api = Api(answers())
+        _, (_, _, jobs, _, _) = self.search([WORKDAY, ASHBY, LEVER, WORKABLE], api, Mock(return_value=(404, '', '')))
+        self.assertEqual(len(jobs), 4)
+
+    def test_unread_api_falls_back_to_the_page_reader(self):
+        posting = {'@type': 'JobPosting', 'title': 'Agent Reliability Engineer',
+                   'hiringOrganization': {'name': 'Example Labs'}, 'datePosted': '2026-12-04',
+                   'jobLocation': {'address': {'addressCountry': 'Portugal'}}, 'url': LEVER}
+        page = Mock(return_value=(200, 'text/html',
+                                  '<script type="application/ld+json">' + json.dumps(posting) + '</script>'))
+        for answer in (http_error(LEVER_API, 503), KeyError('surprise')):
+            with self.subTest(answer=type(answer).__name__):
+                page.reset_mock()
+                batches, (_, _, jobs, _, _) = self.search([LEVER], Api({LEVER_API: answer}), page)
+                page.assert_any_call(LEVER)
+                self.assertEqual([job['link'] for job in jobs if job.get('open')], [LEVER])
+                careers = ' '.join(row[4] for row in batches if row[0] == 'careers_page')
+                self.assertNotIn('employer API', careers)  # the page answered, so no read problem is shown
+
+    def test_a_host_that_timed_out_is_not_asked_again_this_run(self):
+        lever_2 = LEVER.replace('44444444-4444-4444-8444-444444444444', '55555555-5555-4555-8555-555555555555')
+        api = Api({LEVER_API: TimeoutError('slow')})
+        page = Mock(return_value=(404, '', ''))
+        self.search([LEVER, lever_2], api, page)
+        self.assertEqual(sum(1 for call in api.calls if call.startswith('https://api.lever.co/v0/postings/example/')
+                             and call.count('/') == 6), 2)
+        page.assert_any_call(lever_2)
+
+    def test_a_bot_check_answer_blocks_the_host(self):
+        api = Api({WORKDAY_API: engines.SiteBlocked(engines.SITE_BLOCKED)})
+        page = Mock(return_value=(404, '', ''))
+        batches, _ = self.search([WORKDAY], api, page)
+        self.assertIn(WORKDAY_HOST, [row[1] for row in batches if row[0] == 'careers_page'])
+        self.assertNotIn(call(WORKDAY), page.call_args_list)
 
     def test_unsupported_links_still_use_the_page_reader(self):
         page = Mock(return_value=(404, '', ''))
