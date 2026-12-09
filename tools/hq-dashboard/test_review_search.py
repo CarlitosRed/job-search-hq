@@ -161,7 +161,7 @@ class ReviewSearch(unittest.TestCase):
         self.assertEqual(engines.remembered_boards(self.queue, owner), [])
 
         def provider(method, url, body=None, **kwargs):
-            if 'boards-api.greenhouse.io' in url:
+            if 'boards-api.greenhouse.io/v1/boards/fableworkshop/jobs' in url:
                 return {'jobs': [{'id': '1', 'title': self.job['title'], 'absolute_url': self.job['link'],
                                   'location': {'name': 'Fableland'}, 'first_published': self.day.isoformat()}]}
             raise OSError('Offline fixture')

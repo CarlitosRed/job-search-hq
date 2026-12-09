@@ -1,0 +1,17 @@
+{
+  "error": false,
+  "hits": 1,
+  "jobs": [
+    {
+      "id": "11111111-2222-4333-8444-555555555555",
+      "id_icims": "101",
+      "job_path": "/en/jobs/101/data-analyst",
+      "title": "Data Analyst",
+      "company_name": "Example Workshop",
+      "location": "Example City",
+      "country_code": "PT",
+      "posted_date": "December 4, 2026",
+      "description": "<p>Prepare business reports.</p>"
+    }
+  ]
+}

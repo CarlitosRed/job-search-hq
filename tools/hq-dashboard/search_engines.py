@@ -1,6 +1,6 @@
 ﻿"""Execute checked search plans through bounded engine adapters."""
 from base64 import b64encode
-from datetime import timedelta
+from datetime import date, timedelta
 from functools import cache, partial
 from http.client import HTTPException
 import importlib.util
@@ -27,9 +27,12 @@ def load(name, folder=HERE / 'search_engines'):
 search = load('daily_search', HERE)
 links = load('link_fetch', HERE)
 careers = load('careers_page')
+public_boards = load('employer_boards')
+capabilities = search.preferences._sources
+DATED_LEADS = capabilities.PUBLIC_DATED_LEADS
 TEXT_FEEDS = ('rss_feeds', 'jobsdato')
 FEEDS = ('agent_search', 'web_search', 'adzuna', 'jooble', 'careerjet', 'remotive', 'remoteok', 'arbeitnow',
-         *TEXT_FEEDS, 'linkedin')
+         *TEXT_FEEDS, *DATED_LEADS)
 LEGACY = ('configured_boards', 'workday', 'workable_search', 'himalayas', 'jobicy')
 NAMES = (*FEEDS, *LEGACY, 'careers_page')
 KEYED = tuple(search.settings.SEARCH_KEY_FIELDS)
@@ -39,8 +42,19 @@ SITE_BLOCKED = 'The service requires a CAPTCHA, bot check or sign-in.'
 MOVE_SEARCH_KEY = 'Move this key to work/search-keys.json; keys in settings.json are ignored.'
 
 
+def selected_for(prefs):
+    return prefs.effective_sources(name for name in NAMES if name not in capabilities.EXPLICIT_SOURCES)
+
+
+def recent_lead(row, day, window):
+    posted = search.boards.iso_day(row.get('posted_on'))
+    return bool(posted and day - timedelta(days=window) <= date.fromisoformat(posted) <= day)
+
+
 class ReadStopped(ValueError):
-    pass
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
 
 
 class SiteBlocked(ReadStopped):
@@ -68,10 +82,12 @@ def api_request(method, url, body=None, *, headers=None, timeout=10):
 
 
 class Transport:
-    def __init__(self, fetch, pace, cap, timeout, blocked, *, read_disallowed=lambda url: False):
+    def __init__(self, fetch, pace, cap, timeout, blocked, *, read_disallowed=lambda url: False,
+                 stop_on_block=False):
         self.fetch, self.pace, self.left, self.timeout = fetch, pace, cap, timeout
         self.blocked, self.last = blocked, {}
         self.read_disallowed = read_disallowed
+        self.stop_on_block = stop_on_block
 
     def __call__(self, method, url, body=None, *, headers=None, retry_rate_limits=False, market_request=False):
         domain = careers.host(url)
@@ -79,10 +95,11 @@ class Transport:
             raise ReadStopped(self.blocked[domain])
         if self.read_disallowed(url):
             raise ReadStopped(links.READ_DISALLOWED_REASON)
-        if self.left <= 0:
+        if self.left is not None and self.left <= 0:
             raise ReadStopped('The request limit for this engine was reached.')
         time.sleep(max(0, self.last.get(domain, 0) + self.pace - time.monotonic()))
-        self.left -= 1
+        if self.left is not None:
+            self.left -= 1
         self.last[domain] = time.monotonic()
         try:
             return self.fetch(method, url, body, headers=headers, timeout=self.timeout)
@@ -91,15 +108,20 @@ class Transport:
             raise ReadStopped(SITE_BLOCKED) from None
         except ReadStopped:
             raise ReadStopped('The service could not be read.') from None
+        except search.boards.BoardReadError as error:
+            if self.stop_on_block and error.status in (301, 302, 303, 307, 308):
+                self.blocked[domain] = 'The public guest endpoint redirected. LinkedIn stopped for this run.'
+                raise ReadStopped(self.blocked[domain]) from None
+            raise
         except HTTPError as error:
             code = error.code
             if code == 429 and retry_rate_limits:
                 raise
             error.close()
             reason = f'The service returned HTTP {code}.'
-            if code in (401, 429) or (code == 403 and not market_request):
+            if code in (401, 429) or code == 999 and self.stop_on_block or (code == 403 and not market_request):
                 self.blocked[domain] = reason
-            raise ReadStopped(reason) from None
+            raise ReadStopped(reason, code) from None
 
 
 def page_request(url):
@@ -109,6 +131,28 @@ def page_request(url):
                           agent=AGENT, stop_at_login=True, include_final_url=True)
     finally:
         deadline.stop()
+
+
+def employer_request(method, url, body=None, *, headers=None, timeout=10):
+    accept = (headers or {}).get('Accept')
+    if method != 'GET' or accept not in ('text/html', 'application/rss+xml'):
+        return api_request(method, url, body, headers=headers, timeout=timeout)
+    # A discovered employer can use its own domain. Pin the connection to a
+    # public address and keep document requests on that exact endpoint.
+    deadline = links.Deadline(timeout)
+    try:
+        response = links._get(url, accept, deadline, with_status=True, agent=AGENT,
+                              allow_redirects=False, accept_xml=accept == 'application/rss+xml')
+    finally:
+        deadline.stop()
+    if not response:
+        raise ReadStopped('The public employer document could not be read.')
+    status, _, text = response
+    if status == 200:
+        return text.encode('utf-8')
+    if isinstance(status, int):
+        raise HTTPError(url, status, '', {}, None)
+    raise SiteBlocked(SITE_BLOCKED)
 
 
 def native_plans(profile, prefs=None):
@@ -214,6 +258,8 @@ def remember_board(backlog, owner, board, day, answered, count, reason):
 
 def normalize_extra(raw, board, day, languages=()):
     provider = board['provider']
+    if provider == 'amazon':
+        return public_boards.amazon_job(board, raw, careers, languages)
     location = raw.get('location') or {}
     country = ''
     if isinstance(location, dict):
@@ -235,17 +281,6 @@ def normalize_extra(raw, board, day, languages=()):
     description = raw.get('description') or raw.get('description_short') or text
     if provider == 'smartrecruiters' and posting_id and not link:
         link = f"https://jobs.smartrecruiters.com/{board['board']}/{posting_id}"
-    if provider == 'amazon':
-        link = urljoin('https://www.amazon.jobs/', raw.get('job_path') or '')
-        country = raw.get('country_code')
-        place = ', '.join(filter(None, (raw.get('location'), country)))
-        if isinstance(stamp, str):
-            for pattern in ('%B %d, %Y', '%b %d, %Y'):
-                try:
-                    stamp = time.strftime('%Y-%m-%d', time.strptime(stamp, pattern))
-                    break
-                except ValueError:
-                    continue
     if not (title and search.boards.safe_link(link)):
         return None
     job = dict(title=careers.field(title), company=careers.field(company) or board['label'], link=link,
@@ -258,7 +293,7 @@ def normalize_extra(raw, board, day, languages=()):
     return job
 
 
-def extra_rows(board, queries, fetch, day, languages=()):
+def extra_rows(board, queries, fetch, day, languages=(), *, employer_cache=None):
     token = quote(board['board'], safe='')
     provider = board['provider']
     if provider == 'workable':
@@ -281,11 +316,15 @@ def extra_rows(board, queries, fetch, day, languages=()):
                     continue
                 if isinstance(detail, dict):
                     row.update(detail)
-    else:
+    elif provider == 'amazon':
         raw = []
-        for query in queries[:4]:
+        origin = 'https://' + capabilities.EMPLOYER_POSTING_HOSTS['amazon'][0]
+        for query in queries:
             params = urlencode(dict(base_query=query['words'], loc_query=query['place'], result_limit=20))
-            raw.extend(fetch('GET', 'https://www.amazon.jobs/en/search.json?' + params)['jobs'])
+            raw.extend(fetch('GET', origin + '/en/search.json?' + params)['jobs'])
+    else:
+        return public_boards.read_board(board, queries, fetch, day, languages, careers,
+                                        {} if employer_cache is None else employer_cache)
     if not isinstance(raw, list):
         raise ValueError('The employer API did not return a posting list.')
     return [job for row in raw if isinstance(row, dict) and (job := normalize_extra(row, board, day, languages))], len(raw)
@@ -297,7 +336,7 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
          prefs=None, selected_sources=None, confirmed_boards=(), market_turn=None, now=None):
     owner = profile['id']
     prefs = prefs or search.preferences.resolve(profile, {'search_engines': settings})
-    selected = set(prefs.effective_sources(NAMES) if selected_sources is None else selected_sources)
+    selected = set(selected_for(prefs) if selected_sources is None else selected_sources)
 
     def permitted_queries(name):
         return [row for row in queries_for(name, plan, profile, prefs)
@@ -373,7 +412,7 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
             continue
         pace, cap, timeout = prefs.transport(name)
         transport = Transport(api, pace if api is api_request else 0, cap, timeout, blocked,
-                              read_disallowed=read_disallowed)
+                              read_disallowed=read_disallowed, stop_on_block=name == 'linkedin_guest')
         if name == 'web_search':
             web = (module, transport)
             if len(queries) > 30 or prefs.search['market_priority']:
@@ -407,6 +446,20 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
             run_options['languages'] = prefs.search['posting_languages']
         if name in ('adzuna', 'jobsdato', 'rss_feeds'):
             run_options['max_age_days'] = prefs.posting_age_days('review')
+        if name == 'linkedin_guest':
+            queries = [dict(query, place=search.preferences.ISO_COUNTRY_NAMES.get(query['place'].upper(),
+                                                                                  query['place']))
+                       for query in prefs.rotate_queries(queries, day, turn=market_turn)]
+            groups = [queries]
+            run_options.update(origin=capabilities.LINKEDIN_GUEST_ORIGIN, day=day,
+                               max_age_days=prefs.posting_age_days('review'),
+                               languages=prefs.search['posting_languages'], posting_text=careers.posting_text,
+                               left=lambda: transport.left)
+        if name == 'getonbrd':
+            run_options.update(origin=capabilities.GETONBRD_ORIGIN, prefs=prefs, left=lambda: transport.left)
+        if name == 'elempleo':
+            run_options.update(origin=capabilities.ELEMPLEO_ORIGIN, sites=capabilities.ELEMPLEO_SITES, prefs=prefs,
+                               day=day, careers=careers, left=lambda: transport.left)
         for group in groups:
             if query_based and transport.left <= 0:
                 break
@@ -417,7 +470,9 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
                     rows = (dict(row, query_place=group[0]['place']) for row in rows)
                 found.extend(rows)
             except (OSError, ValueError, KeyError, TypeError, AttributeError, HTTPException) as error:
-                message = str(error) if isinstance(error, ReadStopped) else 'The service could not be read.'
+                message = (str(error) if isinstance(error, ReadStopped)
+                           or name == 'linkedin_guest' and str(error) == module.BLOCKED
+                           else 'The service could not be read.')
                 if query_based:
                     query = group[0]
                     place = query['place'] or 'the unspecified market'
@@ -425,188 +480,12 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
                         place += f" (unverified locale {query['market']})"
                     message = f'{place}: {message}'
                 errors.append(message)
-        hits[name] = [dict(url=careers.field(row.get('url'), 2000), title=careers.field(row.get('title')),
-                           company=careers.field(row.get('company')), query_place=row.get('query_place', ''))
+        hits[name] = [dict(row, url=careers.field(row.get('url'), 2000), title=careers.field(row.get('title')),
+                          company=careers.field(row.get('company')), query_place=row.get('query_place', ''))
                       for row in found]
         batches.append((name, '', [], len(found), ' '.join(dict.fromkeys(errors))))
 
-    # Aggregator URLs are leads, and their titles/descriptions cannot establish facts.
-    # The web provider can seek the original by matching employer and title.
-    leads = [row for name, rows in hits.items() if name not in ('web_search', 'agent_search')
-             for row in rows if row['company'] and row['title']]
-    leads = [row for row in leads if allowed(row['company']) and allowed(row['title'])
-             and any(titles for _, titles, _ in search.lane_matches(profile, row['title'], ''))]
-    if web:
-        module, transport = web
-        for lead in list({(r['company'], r['title']): r for r in leads}.values())[:8]:
-            if transport.left <= 0:
-                break
-            try:
-                query = dict(words=f"{lead['company']} {lead['title']} careers", place='')
-                options = options_for(settings, 'web_search')
-                hits['web_search'].extend(public_hits(module.read(transport, [query], options), options, 'web_search'))
-            except (OSError, ValueError, KeyError, TypeError, AttributeError, HTTPException):
-                continue
-    text_lead_urls = {row['url'].split('#', 1)[0] for name in TEXT_FEEDS for row in hits.get(name, [])}
-
-    def is_lead(url):
-        return careers.is_lead(url, prefs.search['lead_hosts']) or url.split('#', 1)[0] in text_lead_urls
-
-    urls = [row['url'] for name, rows in hits.items() if name != 'agent_search' for row in rows
-            if search.boards.safe_link(row['url'])]
-    urls[:0] = [item['url'] for item in plan['employers'] if item.get('url')]
-    urls = [url for url in urls if not is_lead(url)]
-    employers = [(item['name'], item['why']) for item in plan['employers']]
-    employers.extend((row['company'], 'An aggregator found a matching title.') for row in leads)
-    candidates = {}
     configured = profile['search']['companies']
-    configured_keys = {board_key(board) for board in configured}
-    known = remembered_boards(backlog, owner)
-    for board in known:
-        candidates[board_key(board)] = board
-
-    page_jobs, page_errors, agent_jobs = [], [], []
-    agent_reasons, agent_boards = {}, set()
-    careers_reason = skip_reason('careers_page')
-    if not careers_reason and enabled(settings, 'careers_page'):
-        last = {}
-        page_errors.extend(f'Skipped {domain} because automatic reading is disabled for that host.'
-                           for domain in dict.fromkeys(careers.host(url) for url in urls if read_disallowed(url)))
-
-        def pace_careers_host(domain):
-            time.sleep(max(0, last.get(domain, 0) + careers.PACE - time.monotonic()))
-            last[domain] = time.monotonic()
-
-        def polite(url):
-            if url.split('#', 1)[0] in text_lead_urls:
-                return None
-            if page is page_request:
-                pace_careers_host(careers.host(url))
-            response = page(url)
-            if response and len(response) > 3 and is_lead(response[3]):
-                return None
-            return response
-
-        page_jobs, _, detected, errors = careers.read(
-            polite, [url for url in urls if not read_disallowed(url)], day, blocked,
-            lead_hosts=prefs.search['lead_hosts'], languages=prefs.search['posting_languages'])
-        page_errors.extend(errors)
-        url_boards = [(url, careers.board_for(url)) for url in urls]
-        for board in [*detected, *(b for url, b in url_boards if b and not careers.host(url) in blocked)]:
-            domain = board.get('host', '')
-            if domain and domain in blocked:
-                continue
-            token = re.sub(r'\W', '', board['board']).casefold()
-            name, why = next(((name, why) for name, why in employers
-                              if re.sub(r'\W', '', name).casefold() == token),
-                             (board['board'], 'Found on a public careers page or in a web search.'))
-            candidates.setdefault(board_key(board), dict(board, label=name, why=why, found_by=why))
-        for name, why in list(dict.fromkeys(employers))[:30]:
-            token = re.sub(r'[^a-z0-9]', '', name.casefold())[:80]
-            if not token:
-                continue
-            for provider in ('greenhouse', 'lever', 'ashby', 'smartrecruiters', 'workable'):
-                board = dict(provider=provider, board=token, label=name, why=why, found_by=why)
-                candidates.setdefault(board_key(board), board)
-        for url in urls:
-            if careers.host(url) in ('amazon.jobs', 'www.amazon.jobs') and careers.host(url) not in blocked:
-                board = dict(provider='amazon', board='amazon', label='Amazon', why='Found by web search.',
-                             found_by='Public jobs search')
-                candidates.setdefault(board_key(board), board)
-        if any(item['name'].casefold() == 'amazon' for item in plan['employers']):
-            board = dict(provider='amazon', board='amazon', label='Amazon', why='Named in the search plan.',
-                         found_by='Public jobs search')
-            candidates.setdefault(board_key(board), board)
-        agent_rows = {row['url'].split('#', 1)[0]: row for row in hits.get('agent_search', [])
-                      if not is_lead(row['url']) and not read_disallowed(row['url'])}
-        agent_reasons = {url: row['reason'] for url, row in agent_rows.items()}
-        if agent_reasons:
-            postings = load('employer_postings')
-            posting_cache, api_errors = {}, {}
-            timed_out_hosts = set()
-
-            def fetch_posting(method, url):
-                domain = careers.host(url)
-                if domain in blocked:
-                    raise ReadStopped(blocked[domain])
-                if read_disallowed(url):
-                    raise ReadStopped(links.READ_DISALLOWED_REASON)
-                if api is api_request:
-                    pace_careers_host(domain)
-                # The posting reader handles HTTP errors without blocking the entire host.
-                try:
-                    return api(method, url, None, timeout=careers.TIMEOUT)
-                except SiteBlocked:
-                    blocked[domain] = SITE_BLOCKED
-                    raise
-                except search.boards.BoardReadError as error:
-                    if error.explanation == 'timed out reading its response':
-                        raise TimeoutError(error.explanation) from error
-                    raise
-
-            def resolve_posting(url):
-                answer = polite(url)
-                return answer[3] if answer and len(answer) > 3 else None
-
-            def read_agent_page(url):
-                answer = polite(url)
-                if answer and len(answer) > 3 and url in agent_reasons:
-                    agent_reasons.setdefault(answer[3].split('#', 1)[0], agent_reasons[url])
-                return answer
-
-            agent_urls = []
-            for url, row in agent_rows.items():
-                target = postings.target(url)
-                page_host = careers.host(url)
-                api_host = careers.host(target['api_url'] or url) if target else ''
-                if not target or page_host in blocked or api_host in timed_out_hosts:
-                    agent_urls.append(url)
-                    continue
-                try:
-                    reading = postings.read(url, fetch_posting, day, company=row['company'], resolve=resolve_posting,
-                                            wait=time.sleep, cache=posting_cache,
-                                            languages=prefs.search['posting_languages'])
-                    state, reason = reading['state'], reading['reason']
-                    if state == 'open':
-                        job = reading['job']
-                        job_link = job['link'].split('#', 1)[0]
-                except Exception:
-                    state, reason = 'unread', postings.UNREAD_REASON
-
-                if state == 'open':
-                    agent_jobs.append(job)
-                    agent_reasons.setdefault(job_link, agent_reasons.pop(url, row['reason']))
-                elif state == 'closed':
-                    agent_jobs.append(dict(provider=target['provider'], company=row['company'], title=row['title'],
-                                           link=url, posting_id=target['posting_id'], open=False))
-                else:
-                    if blocked.get(api_host) == SITE_BLOCKED:
-                        blocked[page_host] = SITE_BLOCKED
-                        reason = SITE_BLOCKED
-                    if reason == postings.TIMEOUT_REASON:
-                        timed_out_hosts.add(api_host)
-                    agent_urls.append(url)
-                    api_errors[url] = reason
-
-            def confirm_agent_page(url):
-                api_errors.pop(url, None)
-
-            agent_page_jobs, _, detected, errors = careers.read(
-                read_agent_page, agent_urls, day, blocked, lead_hosts=prefs.search['lead_hosts'],
-                languages=prefs.search['posting_languages'], on_posting=confirm_agent_page)
-            agent_jobs.extend(agent_page_jobs)
-            page_errors.extend(errors)
-            page_errors.extend(reason for reason in dict.fromkeys(api_errors.values()) if reason not in page_errors)
-            direct = [board for url in agent_urls if careers.host(url) not in blocked
-                      and (board := careers.board_for(url))]
-            for board in [*detected, *direct]:
-                key = board_key(board)
-                if key not in candidates and key not in configured_keys:
-                    agent_boards.add(key)
-                    candidates[key] = dict(board, label=board['board'], why='Found by the search agent.')
-    else:
-        page_errors.append(careers_reason or 'This engine is switched off.')
-
     legacy_transport = Transport(api, 0.3 if api is api_request else 0, 450, 12, blocked)
 
     def public_read(fetch, method, url, *args, retry_rate_limits=False, market_request=False, **kwargs):
@@ -627,7 +506,8 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
                 raise search.boards.BoardReadError('the site blocked access', code) from None
             raise
 
-    direct_api = partial(public_read, Transport(api, 0.3 if api is api_request else 0, 100, 10, blocked))
+    employer_api = employer_request if api is api_request else api
+    direct_api = partial(public_read, Transport(employer_api, 0.3 if api is api_request else 0, 100, 10, blocked))
 
     def get_board(method, url, body=None, *, transport=legacy_transport, retry_rate_limits=False):
         fetch = board_fetch or partial(transport, retry_rate_limits=retry_rate_limits)
@@ -648,8 +528,9 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
         return public_read(search.discovery.fetch_json, method, url, deadline=deadline, boards=search.boards,
                            market_request=market_request)
 
-    pace, cap, timeout = prefs.transport('workday')
-    workday_transport = Transport(api, pace if api is api_request else 0, cap, timeout, blocked)
+    pace, _, timeout = prefs.transport('workday')
+    # WorkdayQueue applies the per-host request cap to both runners.
+    workday_transport = Transport(api, pace if api is api_request else 0, None, timeout, blocked)
     get_workday = partial(get_board, transport=workday_transport, retry_rate_limits=True)
     workday_titles = [title for title in search.lane_queries(profile, ('titles',)) if allowed(title)]
 
@@ -696,10 +577,233 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
                     job.setdefault('found_by', label)
                 batches.append((name, token, jobs, count, reason))
 
+    # Aggregator metadata can prioritize a lead, with employer facts preferred.
+    # The web provider can seek the original by matching employer and title.
+    aggregator_rows = [job for source, _, jobs, _, _ in batches if source in ('himalayas', 'jobicy')
+                       for job in jobs if not job.get('open')]
+    leads = [row for rows in [*hits.values(), aggregator_rows] for row in rows
+             if row.get('company') and row.get('title') and allowed(row['company']) and allowed(row['title'])
+             and any(titles for _, titles, _ in search.lane_matches(profile, row['title'], ''))]
+    leads.sort(key=lambda row: recent_lead(row, day, prefs.posting_age_days('review')), reverse=True)
+    if web:
+        module, transport = web
+        for lead in list({(r['company'], r['title']): r for r in leads}.values())[:8]:
+            if transport.left <= 0:
+                break
+            try:
+                query = dict(words=f"{lead['company']} {lead['title']} careers", place='')
+                options = options_for(settings, 'web_search')
+                hits['web_search'].extend(public_hits(module.read(transport, [query], options), options, 'web_search'))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, HTTPException):
+                continue
+    text_lead_urls = {row['url'].split('#', 1)[0] for name in (*TEXT_FEEDS, *DATED_LEADS)
+                      for row in hits.get(name, [])}
+
+    def is_lead(url):
+        return careers.is_lead(url, prefs.search['lead_hosts']) or url.split('#', 1)[0] in text_lead_urls
+
+    urls = [row['url'] for name, rows in hits.items() if name != 'agent_search' for row in rows
+            if search.boards.safe_link(row['url'])]
+    urls.extend(row['employer_url'] for row in leads if search.boards.safe_link(row.get('employer_url')))
+    urls[:0] = [item['url'] for item in plan['employers'] if item.get('url')]
+    urls = [url for url in urls if not is_lead(url)]
+    employers = {}
+    employer_links = {}
+    for row in leads:
+        employers.setdefault(careers.company_key(row['company']), (row['company'], 'A public search found a matching title.'))
+        url = row.get('employer_url') or row.get('url')
+        if search.boards.safe_link(url) and not is_lead(url):
+            employer_links[url.split('#', 1)[0]] = row['company']
+    for item in plan['employers']:
+        employers.setdefault(careers.company_key(item['name']), (item['name'], item['why']))
+    employers = list(employers.values())
+    candidates = {}
+    configured_keys = {board_key(board) for board in configured}
+    known = remembered_boards(backlog, owner)
+    for board in known:
+        candidates[board_key(board)] = board
+
+    page_jobs, page_errors, agent_jobs = [], [], []
+    employer_cache = {}
+    agent_reasons, agent_boards = {}, set()
+    careers_reason = skip_reason('careers_page')
+    if not careers_reason and enabled(settings, 'careers_page'):
+        last = {}
+        page_errors.extend(f'Skipped {domain} because automatic reading is disabled for that host.'
+                           for domain in dict.fromkeys(careers.host(url) for url in urls if read_disallowed(url)))
+
+        def pace_careers_host(domain):
+            time.sleep(max(0, last.get(domain, 0) + careers.PACE - time.monotonic()))
+            last[domain] = time.monotonic()
+
+        def polite(url):
+            if url.split('#', 1)[0] in text_lead_urls:
+                return None
+            if page is page_request:
+                pace_careers_host(careers.host(url))
+            response = page(url)
+            if response and len(response) > 3 and is_lead(response[3]):
+                return None
+            return response
+
+        page_jobs, _, detected, errors = careers.read(
+            polite, [url for url in urls if not read_disallowed(url)], day, blocked,
+            lead_hosts=prefs.search['lead_hosts'], languages=prefs.search['posting_languages'])
+        page_errors.extend(errors)
+        postings = load('employer_postings')
+        read_links = {job['link'].split('#', 1)[0] for job in page_jobs if not job.get('lead')}
+        for url in list(dict.fromkeys(urls))[:20]:
+            if (url.split('#', 1)[0] in read_links or read_disallowed(url)
+                    or careers.host(url) in blocked):
+                continue
+            target = postings.target(url)
+            if not target or target['provider'] not in capabilities.NEW_EMPLOYER_DATES:
+                continue
+            reading = postings.read(url, direct_api, day, company=employer_links.get(url.split('#', 1)[0], ''),
+                                    cache=employer_cache, languages=prefs.search['posting_languages'])
+            if reading['state'] == 'open':
+                page_jobs.append(reading['job'])
+        url_boards = [(url, careers.board_for(url)) for url in urls]
+        detected_hosts = {board['host']: board for board in detected if board.get('host')}
+        board_labels = {board_key(board): employer_links[url.split('#', 1)[0]]
+                        for url, direct in url_boards if url.split('#', 1)[0] in employer_links
+                        if (board := direct or detected_hosts.get(careers.host(url)))}
+        for board in [*detected, *(b for url, b in url_boards if b and not careers.host(url) in blocked)]:
+            domain = board.get('host', '')
+            if domain and domain in blocked:
+                continue
+            token = re.sub(r'\W', '', board['board']).casefold()
+            name, why = next(((name, why) for name, why in employers
+                              if re.sub(r'\W', '', name).casefold() == token),
+                             (board['board'], 'Found on a public careers page or in a web search.'))
+            name = board_labels.get(board_key(board), name)
+            candidates.setdefault(board_key(board), dict(board, label=name, why=why, found_by=why))
+        for name, why in employers[:30]:
+            words = re.findall(r'[a-z0-9]+', name.casefold())
+            for token in dict.fromkeys((''.join(words)[:80], '-'.join(words)[:80])):
+                if not token:
+                    continue
+                for provider in ('greenhouse', 'lever', 'ashby', 'smartrecruiters', 'workable'):
+                    board = dict(provider=provider, board=token, label=name, why=why, found_by=why)
+                    candidates.setdefault(board_key(board), board)
+        if permitted_queries('careers_page'):
+            board = dict(provider='amazon', board='amazon', label='Amazon', why='Public jobs search for profile places.',
+                         found_by='Public jobs search')
+            candidates[board_key(board)] = board
+        agent_rows = {row['url'].split('#', 1)[0]: row for row in hits.get('agent_search', [])
+                      if not is_lead(row['url']) and not read_disallowed(row['url'])}
+        agent_reasons = {url: row['reason'] for url, row in agent_rows.items()}
+        if agent_reasons:
+            api_errors = {}
+            timed_out_hosts = set()
+
+            def fetch_posting(method, url, body=None, *, headers=None):
+                domain = careers.host(url)
+                if domain in blocked:
+                    raise ReadStopped(blocked[domain])
+                if read_disallowed(url):
+                    raise ReadStopped(links.READ_DISALLOWED_REASON)
+                if api is api_request:
+                    pace_careers_host(domain)
+                # The posting reader handles HTTP errors without blocking the entire host.
+                try:
+                    if headers:
+                        return employer_api(method, url, body, headers=headers, timeout=careers.TIMEOUT)
+                    return api(method, url, body, timeout=careers.TIMEOUT)
+                except SiteBlocked:
+                    blocked[domain] = SITE_BLOCKED
+                    raise
+                except search.boards.BoardReadError as error:
+                    if error.explanation == 'timed out reading its response':
+                        raise TimeoutError(error.explanation) from error
+                    raise
+
+            def resolve_posting(url):
+                answer = polite(url)
+                return answer[3] if answer and len(answer) > 3 else None
+
+            def read_agent_page(url):
+                answer = polite(url)
+                if answer and len(answer) > 3 and url in agent_reasons:
+                    agent_reasons.setdefault(answer[3].split('#', 1)[0], agent_reasons[url])
+                return answer
+
+            agent_urls = []
+            for url, row in agent_rows.items():
+                target = postings.target(url)
+                page_host = careers.host(url)
+                api_host = careers.host(target['api_url'] or url) if target else ''
+                if not target or page_host in blocked or api_host in timed_out_hosts:
+                    agent_urls.append(url)
+                    continue
+                try:
+                    reading = postings.read(url, fetch_posting, day, company=row['company'], resolve=resolve_posting,
+                                            wait=time.sleep, cache=employer_cache,
+                                            languages=prefs.search['posting_languages'])
+                    state, reason = reading['state'], reading['reason']
+                    if state == 'open':
+                        job = reading['job']
+                        job_link = job['link'].split('#', 1)[0]
+                except Exception:
+                    state, reason = 'unread', postings.UNREAD_REASON
+
+                if state == 'open':
+                    agent_jobs.append(job)
+                    agent_reasons.setdefault(job_link, agent_reasons.pop(url, row['reason']))
+                elif state == 'closed':
+                    agent_jobs.append(dict(provider=target['provider'], company=row['company'], title=row['title'],
+                                           link=url, posting_id=target['posting_id'], open=False))
+                else:
+                    if blocked.get(api_host) == SITE_BLOCKED:
+                        blocked[page_host] = SITE_BLOCKED
+                        reason = SITE_BLOCKED
+                    if reason == postings.TIMEOUT_REASON:
+                        timed_out_hosts.add(api_host)
+                    agent_urls.append(url)
+                    api_errors[url] = reason
+
+            def confirm_agent_page(url):
+                api_errors.pop(url, None)
+
+            agent_page_jobs, _, detected, errors = careers.read(
+                read_agent_page, agent_urls, day, blocked, lead_hosts=prefs.search['lead_hosts'],
+                languages=prefs.search['posting_languages'], on_posting=confirm_agent_page)
+            agent_jobs.extend(agent_page_jobs)
+            page_errors.extend(errors)
+            page_errors.extend(reason for reason in dict.fromkeys(api_errors.values()) if reason not in page_errors)
+            direct = [board for url in agent_urls if careers.host(url) not in blocked
+                      and (board := careers.board_for(url))]
+            direct.extend(board for url in agent_rows if careers.host(url) not in blocked
+                          and (board := careers.board_for(url)))
+            for board in [*detected, *direct]:
+                key = board_key(board)
+                if key not in candidates and key not in configured_keys:
+                    agent_boards.add(key)
+                    candidates[key] = dict(board, label=board['board'], why='Found by the search agent.')
+    else:
+        page_errors.append(careers_reason or 'This engine is switched off.')
+
     dynamic_jobs = []
-    for key, board in list(candidates.items())[:120] if not careers_reason and enabled(settings, 'careers_page') else []:
-        if key in configured_keys:
-            continue
+    fresh_companies = {careers.company_key(row['company']) for row in leads
+                       if recent_lead(row, day, prefs.posting_age_days('review'))}
+    ranked_boards = sorted(((key, board) for key, board in candidates.items() if key not in configured_keys),
+                           key=lambda item: (
+        item[1]['provider'] == 'amazon',
+        careers.company_key(item[1]['label']) in fresh_companies,
+        bool(item[1].get('host')) or item[0] in agent_boards), reverse=True)
+    ranked_boards = ranked_boards[:120] if not careers_reason and enabled(settings, 'careers_page') else []
+    workday_candidates = [(key, board) for key, board in ranked_boards
+                          if board['provider'] == 'workday' and board['host'] not in blocked]
+    workday_results = {}
+    if workday_candidates:
+        readings = []
+        scoped = dict(profile, search=dict(profile['search'], companies=[board for _, board in workday_candidates]))
+        results = search.run(scoped, get_workday, backlog, day, wait=0, review_queries={},
+                             review_reads=readings, workday_titles=workday_titles, prefs=prefs,
+                             scoped_sources=True)
+        for (key, _), result, reading in zip(workday_candidates, results, readings):
+            workday_results[key] = result, reading
+    for key, board in ranked_boards:
         provider = board['provider']
         public_host = {'greenhouse': 'boards.greenhouse.io', 'lever': 'jobs.lever.co', 'ashby': 'jobs.ashbyhq.com',
                        'workable': 'apply.workable.com', 'smartrecruiters': 'jobs.smartrecruiters.com',
@@ -708,21 +812,31 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
             if public_host in blocked:
                 raise ReadStopped(blocked[public_host])
             if provider in search.profiles.PROVIDERS:
-                readings = []
-                scoped = dict(profile, search=dict(profile['search'], companies=[board]))
-                board_reader = partial(get_board, retry_rate_limits=True) if provider == 'workday' else get_board
-                result = search.run(scoped, board_reader, backlog, day, wait=0, review_queries={},
-                                    review_reads=readings, workday_titles=workday_titles, prefs=prefs,
-                                    scoped_sources=True)
-                _, _, jobs, count, reason = result[0]
-                reading = readings[0]
-                answered = reading['read'] in ('complete', 'partial') and reading.get('http_status', 200) in (None, 200)
+                if provider == 'workday':
+                    result, reading = workday_results[key]
+                else:
+                    readings = []
+                    scoped = dict(profile, search=dict(profile['search'], companies=[board]))
+                    results = search.run(scoped, get_board, backlog, day, wait=0, review_queries={},
+                                         review_reads=readings, prefs=prefs, scoped_sources=True)
+                    result, reading = results[0], readings[0]
+                _, _, jobs, count, reason = result
+                answered = reading['read'] in ('complete', 'partial')
                 count = reading['rows']
                 if board_reads is not None and answered:
-                    board_reads.extend(readings)
+                    board_reads.append(reading)
             else:
-                jobs, count = extra_rows(board, permitted_queries('careers_page'), direct_api, day,
-                                         prefs.search['posting_languages'])
+                queries = permitted_queries('careers_page')
+                if provider == 'amazon':
+                    places = [query for query in native_plans(profile, prefs)
+                              if allowed(query['words']) and allowed(query['place'])]
+                    queries = list({(query['words'], query['place']): query for query in [*places, *queries]}.values())
+                    queries = prefs.rotate_queries(queries, day, turn=market_turn)[:12]
+                queries = [dict(query, place=search.preferences.ISO_COUNTRY_NAMES.get(query['place'].upper(),
+                                                                                     query['place']))
+                           for query in queries]
+                jobs, count = extra_rows(board, queries, direct_api, day,
+                                         prefs.search['posting_languages'], employer_cache=employer_cache)
                 answered, reason = True, ''
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             answered, count, jobs = False, 0, []
@@ -730,14 +844,17 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
         if key in agent_boards:
             agent_jobs.extend(jobs)
             continue
-        remember_board(backlog, owner, board, day, answered, count, reason or ('No postings were returned.' if not count else ''))
+        if provider != 'amazon':
+            remember_board(backlog, owner, board, day, answered, count,
+                           reason or ('No postings were returned.' if not count else ''))
         for job in jobs:
             job['found_by'] = 'Employer board discovery'
         dynamic_jobs.extend(jobs)
         if reason and key in {board_key(row) for row in known}:
             page_errors.append(reason)
 
-    employer_jobs = [job for _, _, jobs, _, _ in batches for job in jobs] + page_jobs + dynamic_jobs + list(confirmed_boards)
+    employer_jobs = ([job for _, _, jobs, _, _ in batches for job in jobs]
+                     + page_jobs + dynamic_jobs + agent_jobs + list(confirmed_boards))
     confirmed, by_link = {}, {}
     for job in employer_jobs:
         if job.get('open'):
@@ -765,7 +882,8 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
         for hit in hits.get(name, []):
             key = search.job_key(hit.get('company'), hit.get('title'))
             markets = confirmed.get(key, {})
-            place = prefs.market_key(hit['query_place'])
+            place = (search.requisition_market(hit, prefs.work_rules['location_aliases'])
+                     if hit.get('place_text') else prefs.market_key(hit['query_place']))
             # Several queries (one per market) can return the same lead; keep it once.
             if hit['url'] in seen_hits:
                 continue
@@ -782,6 +900,17 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
             if match:
                 seen_hits.add(match['link'])
                 jobs.append(dict(match, found_by=load(name).LABEL, source_link=hit['url']))
+            elif (name in DATED_LEADS and hit['company'] and hit['title'] and search.boards.safe_link(hit['url'])
+                  and recent_lead(hit, day, prefs.posting_age_days('review'))):
+                provider = DATED_LEADS[name]
+                jobs.append(dict(provider=provider, title=hit['title'], company=hit['company'], link=hit['url'],
+                                 posting_id=hit['url'], open=True, date_source=provider, date_confirmed=False,
+                                 date_note=capabilities.UNCONFIRMED_DATE_NOTE, found_by=load(name).LABEL,
+                                 posted_on=search.boards.iso_day(hit['posted_on']),
+                                 place_text=careers.field(hit.get('place_text')),
+                                 description=search.boards.clean_text(hit.get('description'), 20000),
+                                 remote=hit.get('remote') is True,
+                                 **{key: hit[key] for key in ('location_countries', 'applicant_countries') if key in hit}))
             elif name != 'web_search' and hit['url']:
                 jobs.append(dict(provider=name, posting_id=hit['url'], company=hit['company'],
                                  title=hit['title'], link=hit['url'], open=False, lead=True))

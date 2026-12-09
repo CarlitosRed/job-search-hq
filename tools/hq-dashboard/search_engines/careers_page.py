@@ -9,11 +9,14 @@ import re
 from urllib.parse import parse_qs, urljoin, urlsplit
 import unicodedata
 
+from lxml import etree, html
+
 _spec = spec_from_file_location('source_preferences', Path(__file__).resolve().parents[1] / 'user_prefs.py')
 _preferences = module_from_spec(_spec)
 _spec.loader.exec_module(_preferences)
 
 posting_text = _preferences._component('posting_text')
+capabilities = _preferences._sources
 
 LABEL = 'Employer careers pages'
 PACE, CAP, TIMEOUT = _preferences.TRANSPORT['careers_page']
@@ -42,12 +45,24 @@ def is_lead(url, additional_hosts=()):
             or bool(re.search(r'(^|\.)(?:adzuna|careerjet|indeed|glassdoor)\.(?:co\.)?[a-z]{2}$', domain)))
 
 
-def board_for(url):
+def board_for(url, body=''):
     domain = host(url)
     if not domain:
         return None
     parsed = urlsplit(url)
     parts = parsed.path.strip('/').split('/')
+    hosts = capabilities.EMPLOYER_POSTING_HOSTS
+    if (domain.endswith('.' + hosts['oracle']) and '.fa.' in domain
+            and (match := re.fullmatch(r'/hcmUI/CandidateExperience/([\w-]+)/sites/([\w-]+)(?:/.*)?', parsed.path))):
+        return dict(provider='oracle', board=match[2], host=domain, site=match[2], locale=match[1])
+    if (domain.endswith('.' + hosts['cornerstone'])
+            and (match := re.match(r'/ux/ats/careersite/(\d+)(?:/|$)', parsed.path))):
+        return dict(provider='cornerstone', board=domain.split('.')[0], host=domain, site=match[1])
+    if domain in hosts['amazon']:
+        return dict(provider='amazon', board='amazon')
+    if (any(domain.endswith('.' + suffix) for suffix in hosts['successfactors'])
+            or any('rmkcdn.' + suffix in body.casefold() for suffix in hosts['successfactors'])):
+        return dict(provider='successfactors', board=domain.split('.')[0], host=domain, site='')
     if re.fullmatch(r'[a-z0-9-]+\.wd\d+\.myworkdayjobs\.com', domain):
         if re.fullmatch(r'[a-z]{2}-[a-z]{2}', parts[0], re.I):
             parts = parts[1:]
@@ -111,6 +126,7 @@ class Page(HTMLParser):
         self.script = None
         self.quiet = False
         self.password_field = False
+        self.times = []
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
@@ -120,6 +136,10 @@ class Page(HTMLParser):
                 self.links.append(link)
         if tag == 'input' and (attrs.get('type') or '').lower() == 'password':
             self.password_field = True
+        if tag == 'time' and attrs.get('datetime'):
+            prop = (attrs.get('itemprop') or '').casefold()
+            if prop in ('', 'dateposted'):
+                self.times.append((prop, attrs['datetime']))
         if tag in ('script', 'style'):
             self.quiet = True
         if tag == 'script' and (attrs.get('type') or '').lower() == 'application/ld+json':
@@ -161,7 +181,42 @@ def field(value, limit=300):
     return ' '.join(value.split())[:limit] if isinstance(value, str) else ''
 
 
-def posting(raw, url, today, languages=()):
+def publication_day(page, languages=()):
+    explicit = [value for prop, value in page.times if prop == 'dateposted']
+    dates = {day for value in explicit or [value for _, value in page.times]
+             if (day := posting_text.absolute_day(value, languages))}
+    labelled = posting_text.labelled_posted_day(' '.join(page.visible), languages)
+    return labelled or (next(iter(dates)) if len(dates) == 1 else '')
+
+
+def plain_posting(body, url, today, page, languages):
+    """Use explicit job metadata on employer pages without JSON-LD."""
+    if not careers_path(urlsplit(url).path, languages):
+        return None
+    try:
+        root = html.fromstring(body)
+    except etree.ParserError:
+        return None
+
+    def prop(name):
+        matches = root.xpath('//*[@itemprop=$name]', name=name)
+        return field(matches[0].get('content') or matches[0].text_content()) if matches else ''
+
+    title = prop('title')
+    company = prop('hiringOrganization')
+    if not (title and company and employer_provenance(url, company)):
+        return None
+    place = prop('jobLocation')
+    raw = dict(title=title, hiringOrganization=dict(name=company), description=prop('description'),
+               datePosted=prop('datePosted'), jobLocation=dict(address=dict(addressLocality=place)))
+    return posting(raw, url, today, languages, page_date=publication_day(page, languages))
+
+
+def careers_path(path, languages):
+    return posting_text.careers_path(path, languages) or 'job' in path.casefold().split('/')
+
+
+def posting(raw, url, today, languages=(), *, page_date=''):
     organization = raw.get('hiringOrganization')
     company = field(organization.get('name')) if isinstance(organization, dict) else ''
     title = field(raw.get('title'))
@@ -196,8 +251,8 @@ def posting(raw, url, today, languages=()):
                 url = proposed
         except ValueError:
             pass
-    expiry = field(raw.get('validThrough'))[:10]
-    posted = field(raw.get('datePosted'))[:10]
+    expiry = posting_text.absolute_day(field(raw.get('validThrough')), languages)
+    posted = posting_text.absolute_day(field(raw.get('datePosted')), languages) or page_date
     job = dict(provider='careers_page', date_source='careers_page', company=company, title=title,
                 link=url, posting_id=url, place_text=', '.join(dict.fromkeys(filter(None, locations))),
                 posted_on=posted, remote=remote, open=not expiry or expiry >= today.isoformat(),
@@ -253,19 +308,28 @@ def read(fetch, urls, today=None, blocked=None, closed=None, *, lead_hosts=(), l
             blocked[domain] = 'The site requires a CAPTCHA, bot check or sign-in.'
             blocked[host(final)] = blocked[domain]
             continue
-        board = board_for(final)
+        board = board_for(final, body)
         if board:
             boards.append(board)
+        page_date = publication_day(page, languages) if len(structured) == 1 else ''
         for raw in structured:
-            job = posting(raw, final, today, languages)
+            job = posting(raw, final, today, languages, page_date=page_date)
             if job:
-                if not employer_provenance(final, job['company']):
+                if board and board['provider'] in capabilities.NEW_EMPLOYER_DATES:
+                    job.update(provider=board['provider'], date_source=board['provider'])
+                if not board and not employer_provenance(final, job['company']):
                     job.update(open=False, lead=True)
                 elif closed(visible):
                     job['open'] = False
                 jobs.append(job)
                 if on_posting is not None and not job.get('lead'):
                     on_posting(link)
+        if not structured and body.strip() and (job := plain_posting(body, final, today, page, languages)):
+            if closed(visible):
+                job['open'] = False
+            jobs.append(job)
+            if on_posting is not None:
+                on_posting(link)
         for href in page.links[:300]:
             try:
                 child = urljoin(final, href)

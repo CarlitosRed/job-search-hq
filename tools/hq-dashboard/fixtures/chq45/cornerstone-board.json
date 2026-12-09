@@ -1,0 +1,16 @@
+{
+  "status": 0,
+  "data": {
+    "totalCount": 1,
+    "requisitions": [
+      {
+        "requisitionId": 101,
+        "displayJobTitle": "Data Analyst",
+        "postingEffectiveDate": "12/4/2026",
+        "postingExpirationDate": "12/20/2026",
+        "locations": [{"city": "Example City", "country": "PT"}],
+        "externalDescription": "<p>Prepare business reports.</p>"
+      }
+    ]
+  }
+}

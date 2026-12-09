@@ -5,11 +5,11 @@ from pathlib import Path
 import re
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 
-def load_component(name):
-    spec = spec_from_file_location('employer_' + name, Path(__file__).resolve().parents[1] / (name + '.py'))
+def load_component(name, folder=Path(__file__).resolve().parents[1]):
+    spec = spec_from_file_location('employer_' + name, folder / (name + '.py'))
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -18,6 +18,8 @@ def load_component(name):
 boards = load_component('job_search')
 workable = load_component('workable_search')
 posting_hosts = load_component('source_capabilities').EMPLOYER_POSTING_HOSTS
+careers = load_component('careers_page', Path(__file__).resolve().parent)
+public_boards = load_component('employer_boards', Path(__file__).resolve().parent)
 
 LABEL = 'Employer posting APIs'
 TIMEOUT_REASON = 'The employer API request timed out.'
@@ -30,11 +32,26 @@ LEVER_HOSTS = posting_hosts['lever']
 WORKABLE_HOST = posting_hosts['workable']
 
 
-def target(url):
+def target(url, body=''):
     if not boards.safe_link(url):
         return None
     parsed = urlsplit(url)
     host, path = parsed.hostname, parsed.path
+    public_board = careers.board_for(url, body)
+    if public_board and public_board['provider'] in ('oracle', 'cornerstone', 'amazon', 'successfactors'):
+        provider = public_board['provider']
+        paths = {'oracle': r'/job/(\d+)/?$', 'cornerstone': r'/requisition/(\d+)/?$',
+                 'amazon': r'/jobs/(\d+)(?:/[\w-]+)?/?$', 'successfactors': r'/job/(?:[^/]+/)?(\d+)/?$'}
+        if match := re.search(paths[provider], path):
+            api_url = url
+            if provider == 'amazon':
+                api_url = 'https://' + posting_hosts['amazon'][0] + '/en/search.json?' + urlencode(
+                    dict(base_query=match[1], result_limit=10))
+            return dict(public_board, api_url=api_url, posting_id=match[1])
+    if re.fullmatch(r'/job/[^/]+/(\d+)/?', path):
+        # Custom RMK domains are confirmed against a page marker before using their data.
+        return dict(provider='successfactors', board=host.split('.')[0], host=host, api_url=url,
+                    posting_id=path.rstrip('/').split('/')[-1])
     workday = WORKDAY_HOST_PATTERN.fullmatch(host)
     if workday:
         match = re.fullmatch(rf'/(?:(?i:[a-z]{{2}}(?:-[a-z]{{2}})?)/)?({TOKEN})(/job(?:/{TOKEN})+)',
@@ -198,6 +215,19 @@ def _read(url, fetch, today, company, resolve, wait, cache, languages):
             return error
 
     provider, api_url = posting['provider'], posting['api_url']
+    if provider in ('oracle', 'cornerstone', 'amazon', 'successfactors'):
+        try:
+            normalized = public_boards.read_single(posting, url, fetch, today, company, careers, languages,
+                                                   {} if cache is None else cache)
+        except HTTPError as error:
+            status = error.code
+            error.close()
+            if status in (404, 410):
+                return result('closed', 'The employer removed the posting.', status=status)
+            return result('unread', f'The employer API returned HTTP {status}.', status=status)
+        if normalized is False or normalized and normalized.get('open') is False:
+            return result('closed', 'The employer is no longer accepting applications.')
+        return result('open', job=normalized) if normalized else result('unread', UNREAD_REASON)
     if provider == 'ashby' and cache is not None:
         if api_url not in cache:
             cache[api_url] = fetch_posting(fetch, api_url, wait)

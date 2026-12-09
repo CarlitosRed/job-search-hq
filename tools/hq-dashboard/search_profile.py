@@ -34,8 +34,11 @@ def starter_profile(profile):
     """Seed a profile during setup. Loading an existing file does not seed it."""
     profile = deepcopy(profile)
     prefs = preferences().resolve(profile)
-    profile.setdefault('search', {}).setdefault('sources', [
-        name for name in preferences().STARTER_SOURCES if not prefs.source_mode_reason(name)])
+    capabilities = preferences()._sources
+    home = prefs.work_rules['home_country_code']
+    starter = [name for name in preferences().STARTER_SOURCES if not prefs.source_mode_reason(name)]
+    starter.extend(name for name in ('getonbrd', 'elempleo') if home in capabilities.CAPABILITIES[name]['markets'])
+    profile.setdefault('search', {}).setdefault('sources', starter)
     return profile
 
 
