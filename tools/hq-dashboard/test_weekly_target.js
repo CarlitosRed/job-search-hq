@@ -19,11 +19,11 @@ const jobs=[
 ];
 
 // Monday to Sunday week around today.
-assert.deepEqual(WT.week('2026-12-09'),{start:'2026-12-07',end:'2026-12-13'});
-assert.deepEqual(WT.week('2026-12-07'),{start:'2026-12-07',end:'2026-12-13'});
-assert.deepEqual(WT.week('2026-12-13'),{start:'2026-12-07',end:'2026-12-13'});
-assert.deepEqual(WT.week('2026-12-14'),{start:'2026-12-14',end:'2026-12-20'});
-assert.deepEqual(WT.week('2027-01-01'),{start:'2026-12-28',end:'2027-01-03'});
+assert.deepEqual({...WT.week('2026-12-09')},{start:'2026-12-07',end:'2026-12-13'});
+assert.deepEqual({...WT.week('2026-12-07')},{start:'2026-12-07',end:'2026-12-13'});
+assert.deepEqual({...WT.week('2026-12-13')},{start:'2026-12-07',end:'2026-12-13'});
+assert.deepEqual({...WT.week('2026-12-14')},{start:'2026-12-14',end:'2026-12-20'});
+assert.deepEqual({...WT.week('2027-01-01')},{start:'2026-12-28',end:'2027-01-03'});
 
 assert.equal(WT.count(jobs,'2026-12-09',STAGES),4);
 assert.equal(WT.count(jobs,'2026-12-13',STAGES),4);

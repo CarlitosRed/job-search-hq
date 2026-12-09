@@ -64,7 +64,7 @@ class WeeklyTargetSetting(unittest.TestCase):
 class OverviewHook(unittest.TestCase):
     def test_overview_calls_the_component_once(self):
         page = (HERE.parent / 'tracker' / 'index.html').read_text(encoding='utf-8')
-        self.assertEqual(page.count('weeklyTargetTile'), 1)
+        self.assertEqual(page.count('weeklyTargetTile()'), 1)
 
     def test_pc_page_includes_the_component(self):
         port = (HERE / 'port_tracker.py').read_text(encoding='utf-8')
