@@ -82,10 +82,15 @@ async function pcFetch(path,options={}){
  if(r.status===401){location.assign('/login');throw Error('Please sign in again.')}
  const d=await r.json();if(!r.ok)throw Error(d.error||'Could not complete this change.');return d;
 }
+// CHQ-43: a reload reply is dropped when a newer reload was asked for, or a save was queued, sent or answered
+// after it was asked for: it is older than the page and would undo the save and roll back D.version.
+let PC_DATA_ASKED=0,PC_EDITS=0;
 async function reloadJobs(silent=false){
- try{const d=await pcFetch('/api/data');Object.assign(D,d);
+ const asked=++PC_DATA_ASKED,edits=PC_EDITS;
+ try{const d=await pcFetch('/api/data');
+ if(asked===PC_DATA_ASKED&&edits===PC_EDITS){Object.assign(D,d);
  D.jobs.forEach(j=>{enrich(j);if(NOTED.has(j._id))j._noteSaved=true});
- linkSiblings();READY=true;fillAdd();render();syncLabel();
+ linkSiblings();READY=true;fillAdd();render();syncLabel()}
  if(!silent)toast('Reloaded from your spreadsheet');
  }catch(e){$('#sync').textContent='Connection lost. Your unsaved edits are still here.';if(!silent)toast(e.message,true)}
 }
@@ -117,12 +122,14 @@ async function waitForChoiceSave(id){
 }
 let PC_POST_QUEUE=Promise.resolve();
 function post(url,p){
+ PC_EDITS++;
  const run=()=>postNow(url,p);
  const next=PC_POST_QUEUE.then(run,run);
  PC_POST_QUEUE=next.catch(()=>{});
  return next;
 }
 async function postNow(url,p){
+ PC_EDITS++;
  try{
  if(PC_WAITING){toast('An edit is waiting. Check the save message at the top first.',true);return null}
  const j=p.id?(p.sheet==='Contacts'?D.contacts:D.jobs).find(j=>j._id===p.id):null;
@@ -135,7 +142,7 @@ async function postNow(url,p){
   if(url!=='/api/star'&&!stageChange){toast('Your edit is waiting for Excel. It is not saved to the spreadsheet yet.',true);return null}
   d=await waitForChoiceSave(d.write.id);
  }
- D.version=d.version;
+ PC_EDITS++;D.version=d.version;
  await pcWrites();
  if(url==='/api/add')await reloadJobs(true);
  return d;

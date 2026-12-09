@@ -505,6 +505,9 @@ class BoundedHTTPServer(ThreadingHTTPServer):
         self.request_deadline_seconds = request_deadline_seconds
         self._workers = threading.BoundedSemaphore(max_workers)
         self._deadlines = {}
+        # Request threads are daemons, so server_close() does not wait for them; wait_for_requests() can.
+        self._active = 0
+        self._idle = threading.Condition()
         super().__init__(server_address, RequestHandlerClass)
 
     def get_request(self):
@@ -517,11 +520,13 @@ class BoundedHTTPServer(ThreadingHTTPServer):
             self._deadlines.pop(request, None)
             self.shutdown_request(request)
             return
+        with self._idle:
+            self._active += 1
         try:
             super().process_request(request, client_address)
         except Exception:
             self._deadlines.pop(request, None)
-            self._workers.release()
+            self._finished()
             raise
 
     def finish_request(self, request, client_address):
@@ -533,7 +538,18 @@ class BoundedHTTPServer(ThreadingHTTPServer):
             super().process_request_thread(request, client_address)
         finally:
             self._deadlines.pop(request, None)
-            self._workers.release()
+            self._finished()
+
+    def _finished(self):
+        self._workers.release()
+        with self._idle:
+            self._active -= 1
+            self._idle.notify_all()
+
+    def wait_for_requests(self, timeout):
+        """After shutdown(), wait for requests still being answered; True once none are left."""
+        with self._idle:
+            return self._idle.wait_for(lambda: self._active == 0, timeout)
 
 
 class DeadlineReader(io.RawIOBase):
