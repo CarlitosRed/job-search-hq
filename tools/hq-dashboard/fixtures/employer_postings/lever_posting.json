@@ -1,0 +1,19 @@
+{
+  "id": "44444444-4444-4444-8444-444444444444",
+  "text": "Agent Reliability Engineer",
+  "categories": {
+    "commitment": "Full-time",
+    "location": "Lisbon, Portugal",
+    "team": "Platform",
+    "allLocations": [
+      "Lisbon, Portugal"
+    ]
+  },
+  "workplaceType": "remote",
+  "createdAt": 1796385600000,
+  "hostedUrl": "https://jobs.lever.co/example/44444444-4444-4444-8444-444444444444",
+  "applyUrl": "https://jobs.lever.co/example/44444444-4444-4444-8444-444444444444/apply",
+  "country": "PT",
+  "descriptionPlain": "Build and review AI agent workflows with the product team. Fixture text, trimmed from a public posting.",
+  "description": "<div>Build and review AI agent workflows with the product team. Fixture text, trimmed from a public posting.</div>"
+}
