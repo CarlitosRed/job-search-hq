@@ -387,13 +387,44 @@ class Integration(unittest.TestCase):
         self.cookie = ''
 
     def tearDown(self):
+        self.stop_server()
+        self.tmp.cleanup()
+
+    def stop_server(self):
+        if self.server is None:
+            return
         self.app.queue.stop()
         self.app.ai.stop()
         self.app.search.stop()
         self.server.shutdown()
         self.server.server_close()
         self.thread.join()
-        self.tmp.cleanup()
+        # A page poll may still be answered after shutdown; it must finish before the state folder goes.
+        self.assertTrue(self.server.wait_for_requests(10), 'a request was still running 10 s after the server stopped')
+        self.server = None
+
+    def test_stop_server_waits_for_a_request_still_reading_the_queue(self):
+        """CHQ-43: a page poll still being answered when a test ends must not keep the queue file open."""
+        self.login()
+        reading, release = threading.Event(), threading.Event()
+        recent = self.app.queue.recent
+
+        def slow_recent():
+            with self.app.queue.connect():  # the poll holds the queue file, as a slow computer does
+                reading.set()
+                release.wait(5)
+            return recent()
+
+        self.app.queue.recent = slow_recent
+        poll = threading.Thread(target=self.request, args=('GET', '/api/writes'), daemon=True)
+        poll.start()
+        self.assertTrue(reading.wait(5))
+        threading.Timer(0.5, release.set).start()
+        self.stop_server()
+        # Nothing may still hold the queue file once the server is stopped.
+        queue_file = self.state / 'pending-writes.sqlite3'
+        queue_file.rename(queue_file.with_suffix('.moved'))
+        poll.join(5)
 
     def request(self, method, path, data=None, origin=True, host=None):
         headers = {'Host': host or self.app.host, 'Cookie': self.cookie}
@@ -1099,6 +1130,7 @@ try {
         self.server.shutdown()
         self.server.server_close()
         self.thread.join()
+        self.assertTrue(self.server.wait_for_requests(10), 'a request was still running 10 s after the server stopped')
         cert, key = self.state / 'test-cert.pem', self.state / 'test-key.pem'
         openssl = Path('C:/Program Files/Git/usr/bin/openssl.exe')
         subprocess.run([str(openssl),'req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(key),'-out',str(cert),'-days','1','-subj','/CN=localhost'],
@@ -1278,6 +1310,117 @@ try {
                                 'flow links are curves')
                 self.assertEqual(errors, [], name)
                 context.close()
+            browser.close()
+
+    def board_with_two_jobs(self, p):
+        # Example Company in Review plus Second Company in Applied, signed in on a desktop Board.
+        from playwright.sync_api import expect
+        wb = openpyxl.load_workbook(self.book)
+        wb.active.append([2, 'Second Company', 'Second Engineer', 'Applied', '2026-01-03', '', 'https://example.com/job2'])
+        wb.save(self.book)
+        wb.close()
+        self.serve_tls()
+        browser = p.webkit.launch()
+        page = browser.new_page(viewport={'width': 1440, 'height': 900}, ignore_https_errors=True)
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        self.browser_login(page)
+        expect(page.locator('#sync')).to_contain_text('2 jobs', timeout=10000)
+        page.click('.seg [data-v="board"]')
+        page.locator('.jobviews [data-jv="all"]').click()
+        return browser, page, errors
+
+    def wait_until(self, check, message, seconds=10):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if check():
+                return
+            time.sleep(0.05)
+        self.fail(message() if callable(message) else message)
+
+    def status_of(self, company):
+        return next(j['My status'] for j in self.app.data()['jobs'] if j['Company'] == company)
+
+    def test_second_move_waits_for_the_first_save(self):
+        """CHQ-43: a move made while another move is still saving must not be sent with the older version.
+
+        CI saw 'Applied' != 'Rejected' in test_board_stages_browser: the second save carried the version
+        from before the first one and the server refused it as a changed spreadsheet.
+        """
+        from playwright.sync_api import sync_playwright, expect
+        with sync_playwright() as p:
+            browser, page, errors = self.board_with_two_jobs(p)
+            # Hold the first save's reply, as a slow computer does, so the second move happens during it.
+            page.evaluate("""() => { const f = window.fetch; let armed = true; window.HELD = [];
+                window.fetch = (u, o) => { const r = f(u, o); if (!armed || !String(u).includes('/api/update')) return r;
+                    armed = false; return r.then(x => new Promise(done => window.HELD.push(() => done(x)))); }; }""")
+            page.evaluate("() => { setStatus(D.jobs.find(j => j.Company === 'Example Company'), 'Apply') }")
+            self.wait_until(lambda: page.evaluate('() => HELD.length') == 1 and self.status_of('Example Company') == 'Apply',
+                            'precondition: the first move is saved and its reply is held')
+            page.evaluate("() => { setStatus(D.jobs.find(j => j.Company === 'Second Company'), 'Rejected') }")
+            page.evaluate('() => HELD.forEach(done => done())')
+            self.wait_until(lambda: self.status_of('Second Company') == 'Rejected',
+                            lambda: 'the second move was not saved: ' + repr([(w['label'], w['status']) for w in self.app.queue.recent()]))
+            self.assertEqual([w['status'] for w in self.app.queue.recent()], ['saved', 'saved'])
+            expect(page.locator('.col[data-stage="apply"]')).to_contain_text('Example Company')
+            expect(page.locator('.col[data-stage="rejected"]')).to_contain_text('Second Company')
+            self.assertEqual(errors, [])
+            browser.close()
+
+    def test_late_background_reload_does_not_undo_a_saved_move(self):
+        """CHQ-43: a background reload that started before a move must not land after it.
+
+        A stale reply would put the card back in its old column and the page's old version back,
+        so the next move would be refused as a changed spreadsheet.
+        """
+        from playwright.sync_api import sync_playwright, expect
+        with sync_playwright() as p:
+            browser, page, errors = self.board_with_two_jobs(p)
+            # The 5-second poll starts a reload; its reply is slow and arrives after the move below.
+            page.evaluate("""() => { const f = window.fetch; let armed = true; window.HELD = [];
+                window.fetch = (u, o) => { const r = f(u, o); if (!armed || !String(u).includes('/api/data')) return r;
+                    armed = false; return r.then(x => new Promise(done => window.HELD.push(() => done(x)))); }; }""")
+            page.evaluate('() => { window.STALE = reloadJobs(true) }')
+            self.wait_until(lambda: page.evaluate('() => HELD.length') == 1, 'precondition: the background reload is held')
+            page.evaluate("() => { setStatus(D.jobs.find(j => j.Company === 'Example Company'), 'Apply') }")
+            self.wait_until(lambda: self.status_of('Example Company') == 'Apply' and page.evaluate('() => PENDING.size') == 0,
+                            'precondition: the move is saved and the page has finished it')
+            page.evaluate('() => { HELD.forEach(done => done()); return window.STALE }')
+            # Checked at once: the 5-second poll would repair the page later, which is the race CI lost.
+            self.assertEqual(page.evaluate("() => [D.version, D.jobs.find(j => j.Company === 'Example Company')['My status']]"),
+                             [self.app.version()['version'], 'Apply'], 'the late reload put back the old version and stage')
+            expect(page.locator('.col[data-stage="apply"]')).to_contain_text('Example Company', timeout=1000)
+            page.evaluate("() => { setStatus(D.jobs.find(j => j.Company === 'Second Company'), 'Rejected') }")
+            self.wait_until(lambda: self.status_of('Second Company') == 'Rejected',
+                            lambda: 'the next move was refused: ' + repr([(w['label'], w['status']) for w in self.app.queue.recent()]))
+            self.assertEqual([w['status'] for w in self.app.queue.recent()], ['saved', 'saved'])
+            self.assertEqual(errors, [])
+            browser.close()
+
+    def test_move_click_survives_a_redraw_during_the_press(self):
+        """CHQ-43: a board redraw between pressing and releasing Move... > Apply must not lose the click.
+
+        CI lost the second move in test_board_stages_browser: the reload after the first save redrew the
+        board while the test's click on the menu item was halfway (mouse down, redraw, mouse up).
+        """
+        from playwright.sync_api import sync_playwright, expect
+        with sync_playwright() as p:
+            browser, page, errors = self.board_with_two_jobs(p)
+            page.click('.col[data-stage="review"] [data-act="open-move"]')
+            item = page.locator('.col[data-stage="review"] .bcard-move-item[data-moveto="apply"]')
+            item.scroll_into_view_if_needed()
+            box = item.bounding_box()
+            x, y = box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
+            self.assertTrue(page.evaluate('([x, y, el]) => el.contains(document.elementFromPoint(x, y))', [x, y, item.element_handle()]),
+                            'precondition: the pointer is over the menu item')
+            page.mouse.move(x, y)
+            page.mouse.down()
+            page.evaluate('() => render()')  # what the reload after a save does
+            page.mouse.up()
+            self.wait_until(lambda: self.status_of('Example Company') == 'Apply',
+                            lambda: 'the click during the redraw was lost; stage is ' + self.status_of('Example Company'))
+            expect(page.locator('.col[data-stage="apply"]')).to_contain_text('Example Company')
+            self.assertEqual(errors, [])
             browser.close()
 
     def test_board_horizontal_scroll_browser(self):
@@ -2423,6 +2566,15 @@ class IntegrationSQLite(Integration):
 
     def test_board_drag_scrolls_to_offscreen_rejected_and_saves(self):
         self.skipTest('Board drag scrolling is checked in Excel mode.')
+
+    def test_second_move_waits_for_the_first_save(self):
+        self.skipTest('Board saves are checked in Excel mode; the page does not depend on the store.')
+
+    def test_late_background_reload_does_not_undo_a_saved_move(self):
+        self.skipTest('Board saves are checked in Excel mode; the page does not depend on the store.')
+
+    def test_move_click_survives_a_redraw_during_the_press(self):
+        self.skipTest('Board saves are checked in Excel mode; the page does not depend on the store.')
 
     def test_overview_empty_history_and_same_origin_browser(self):
         self.skipTest('The no-history Overview browser check runs in Excel mode.')
