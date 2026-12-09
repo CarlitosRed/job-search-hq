@@ -13,9 +13,15 @@ jobs:
         tests:
           - Integration.test_board_stages_browser
           - Integration.test_tab_geometry_is_stable
-          - Integration.test_phone_browser
-          - IntegrationSQLite.test_rounds_browser
           - IntegrationSQLite.test_starred_lower_score_leads_list_and_overview_browser
+        shard: [1, 2, 3]
+        include:
+          - tests: Integration.test_phone_browser
+            shard: 1
+          - tests: IntegrationSQLite.test_rounds_browser
+            shard: 1
+          - tests: Integration.test_move_click_survives_a_redraw_during_the_press Integration.test_late_background_reload_does_not_undo_a_saved_move Integration.test_second_move_waits_for_the_first_save Integration.test_stop_server_waits_for_a_request_still_reading_the_queue Integration.test_reload_dropped_for_a_save_is_asked_again Integration.test_redraw_keeps_focus_in_an_open_move_menu Integration.test_a_saved_move_does_not_shift_the_board
+            shard: 1
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -25,4 +31,4 @@ jobs:
       - run: pip install playwright
       - run: python -m playwright install webkit
       - run: python tools/hq-dashboard/port_tracker.py --backend pc
-      - run: python -I tools/hq-dashboard/diag_chq43.py 25 ${{ matrix.tests }}
+      - run: python -I tools/hq-dashboard/diag_chq43.py 40 ${{ matrix.tests }}

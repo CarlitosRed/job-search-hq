@@ -42,6 +42,8 @@ INIT = r"""
       return r;
     } catch (e) { console.log(`[diag ${ms()}] !! ${m} ${u} ${e}`); throw e }
   };
+  const desc = el => el ? (el.tagName + (el.dataset?.act ? '[act=' + el.dataset.act + ']' : '') + (el.dataset?.moveto ? '[to=' + el.dataset.moveto + ']' : '') + (el.className && typeof el.className === 'string' ? '.' + el.className.split(' ')[0] : '') + (el.isConnected ? '' : '(detached)')) : 'none';
+  for (const t of ['pointerdown', 'pointerup', 'click']) document.addEventListener(t, e => console.log(`[diag ${ms()}] ${t} ${desc(e.target)} @${e.clientX},${e.clientY}`), true);
   let last = '';
   setInterval(() => {
     try {
@@ -49,6 +51,8 @@ INIT = r"""
         busy: typeof busy !== 'undefined' ? busy : null,
         pend: typeof PENDING !== 'undefined' ? [...PENDING] : null,
         toast: document.querySelector('#tmsg')?.textContent || '',
+        saves: document.getElementById('pc-saves') ? !document.getElementById('pc-saves').hidden : null,
+        menu: document.querySelector('.bcard-move-menu:not([hidden])')?.closest('[data-k]')?.dataset.k || '',
         on: document.querySelector('#toast')?.classList.contains('on') || false});
       if (s !== last) { last = s; console.log(`[diag ${ms()}] state ${s}`) }
     } catch {}
