@@ -104,7 +104,7 @@ async function boot(){
  const settings=document.createElement('a');
  settings.className='btn ghost';settings.href='/settings';settings.textContent='Settings';
  $('#sync').parentNode.append(settings,b);
- setInterval(async()=>{if(busy||document.hidden)return;await pcWrites();await pcHealth();try{const d=await pcFetch('/api/version');if(d.version!==D.version||d.fitVersion!==D.fitVersion)await reloadJobs(true)}catch{}},5000);
+ setInterval(async()=>{if(busy||document.hidden)return;await pcWrites();await pcHealth();if(busy)return;try{const d=await pcFetch('/api/version');if(!busy&&(d.version!==D.version||d.fitVersion!==D.fitVersion))await reloadJobs(true)}catch{}},5000);
 }
 async function waitForChoiceSave(id){
  for(;;){
@@ -115,7 +115,14 @@ async function waitForChoiceSave(id){
   if(!edit||!['waiting','applying'].includes(edit.status))throw Error(edit?.message||'Reload to check whether the change saved.');
  }
 }
-async function post(url,p){
+let PC_POST_QUEUE=Promise.resolve();
+function post(url,p){
+ const run=()=>postNow(url,p);
+ const next=PC_POST_QUEUE.then(run,run);
+ PC_POST_QUEUE=next.catch(()=>{});
+ return next;
+}
+async function postNow(url,p){
  try{
  if(PC_WAITING){toast('An edit is waiting. Check the save message at the top first.',true);return null}
  const j=p.id?(p.sheet==='Contacts'?D.contacts:D.jobs).find(j=>j._id===p.id):null;

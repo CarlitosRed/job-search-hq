@@ -40,7 +40,8 @@
 @media (max-width:560px){.pc-result-head{flex-wrap:wrap}.pc-result-actions .btn{flex:1 1 120px;min-height:44px}.pc-results>li{padding:12px}}
 
 /* Document origins in the job drawer */
-.pc-job-docs{flex:1 1 100%;min-width:0;overflow-wrap:anywhere}
+.pc-job-docs{flex:1 0 100%;order:10;min-width:0;overflow-wrap:anywhere;margin-top:4px}
+.pc-job-docs:empty{display:none}
 .pc-job-file{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0}
 .pc-job-file>span{flex:1 1 220px;min-width:0}
 .pc-job-file .btn{white-space:normal;max-width:100%}
