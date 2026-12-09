@@ -27,7 +27,7 @@ def read(fetch, queries, settings, *, origin, prefs=None, left=lambda: True):
                 if not (remote and prefs.accepts_mode('remote') or markets.intersection(map(prefs.market_key, countries))):
                     continue
             company = (attrs.get('company') or {}).get('data') or {}
-            slug = company.get('id', '')
+            slug = str(company.get('id') or '')
             if not slug:
                 continue
             if slug not in companies:

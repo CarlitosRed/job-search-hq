@@ -149,6 +149,16 @@ class SearchGaps(TestCase):
         self.assertEqual(jobs[0]['posted_on'], '2026-12-04')
         self.assertEqual(jobs[0]['company'], 'Example Workshop')
 
+    def test_getonbrd_accepts_numeric_company_ids(self):
+        # The live API returns the company id as a number.
+        listing = recorded('getonbrd.json')
+        listing['data'][0]['attributes']['company']['data']['id'] = 4821
+        fetch = Mock(side_effect=[listing, {'data': {'attributes': {'name': 'Example Workshop'}}}])
+        jobs = list(engines.load('getonbrd').read(fetch, [dict(words='analista', place='Uruguay')],
+                                                  {}, origin=engines.capabilities.GETONBRD_ORIGIN))
+        self.assertEqual(jobs[0]['company'], 'Example Workshop')
+        self.assertTrue(fetch.call_args_list[1].args[1].endswith('/api/v0/companies/4821'))
+
     def test_latam_sources_feed_the_review_queue(self):
         self.profile['work_rules'].update(home_country='Colombia', authorized_countries=['Colombia'],
                                          work_modes=['remote', 'onsite'], remote_regions=['Latin America'])
