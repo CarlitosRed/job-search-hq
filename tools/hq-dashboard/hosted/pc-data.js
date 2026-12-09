@@ -9,6 +9,9 @@ async function pcHealth(){try{const h=await pcFetch('/api/health');let el=docume
 // Save notices are UI state only.
 let PC_SAVE_STAMP='',PC_SAVE_TIMER,PC_SAVE_FADE,PC_SAVE_ERROR=false,PC_SAVE_POINTER=false;
 let PC_SAVE_SEEN=null;
+// CHQ-43: this page's own saves are confirmed by their own message. Announcing them again in the bar above
+// the views pushed the page down just as the next click was aimed, so their 'saved' stays quiet here.
+const PC_QUIET=new Set();
 function pcSaveHold(box){return PC_SAVE_POINTER||box.contains(document.activeElement)}
 function pcSaveStop(box){clearTimeout(PC_SAVE_TIMER);clearTimeout(PC_SAVE_FADE);box.classList.remove('pc-save-fade')}
 function pcSaveArm(box){
@@ -58,7 +61,7 @@ async function pcWrites(){
  try{const data=await pcFetch('/api/writes'),items=data.writes||[];
  // Finished edits from before this page opened must never announce in this session.
  if(PC_SAVE_SEEN===null)PC_SAVE_SEEN=new Set(items.filter(w=>['saved','cancelled'].includes(w.status)).map(w=>w.id));
- const notices=items.filter(w=>!PC_SAVE_SEEN.has(w.id));
+ const notices=items.filter(w=>!PC_SAVE_SEEN.has(w.id)&&!(w.status==='saved'&&PC_QUIET.has(w.id)));
  const pending=notices.filter(w=>['waiting','applying'].includes(w.status));
  const errors=notices.filter(w=>['conflict','needs_check','failed'].includes(w.status));
  // Preserve the queue's existing edit-blocking policy, including across connection loss.
@@ -82,12 +85,25 @@ async function pcFetch(path,options={}){
  if(r.status===401){location.assign('/login');throw Error('Please sign in again.')}
  const d=await r.json();if(!r.ok)throw Error(d.error||'Could not complete this change.');return d;
 }
-async function reloadJobs(silent=false){
- try{const d=await pcFetch('/api/data');Object.assign(D,d);
+// CHQ-43: a reload reply is older than the page when a newer reload was asked for, or a save was queued, sent
+// or answered after it was asked for; drawing it would undo the save and roll back D.version.
+// A newer reload draws instead (and is waited for); after a save moved on, ask again. Until a reply is drawn
+// the reload stays owed, and the 5-second poll repays it even when the version looks current.
+// Resolves true once a reply was drawn. The poll repays an owed reload only when none is in flight.
+let PC_DATA_ASKED=0,PC_EDITS=0,PC_RELOAD=null,PC_RELOAD_OWED=false,PC_RELOADING=0;
+function reloadJobs(silent=false){return PC_RELOAD=reloadOnce(silent)}
+async function reloadOnce(silent){
+ const asked=++PC_DATA_ASKED,edits=PC_EDITS;PC_RELOAD_OWED=true;PC_RELOADING++;
+ try{const d=await pcFetch('/api/data');
+ if(asked!==PC_DATA_ASKED){const drawn=await PC_RELOAD;if(drawn&&!silent)toast('Reloaded from your spreadsheet');return drawn}
+ if(edits!==PC_EDITS)return await reloadOnce(silent);
+ PC_RELOAD_OWED=false;Object.assign(D,d);
  D.jobs.forEach(j=>{enrich(j);if(NOTED.has(j._id))j._noteSaved=true});
  linkSiblings();READY=true;fillAdd();render();syncLabel();
  if(!silent)toast('Reloaded from your spreadsheet');
- }catch(e){$('#sync').textContent='Connection lost. Your unsaved edits are still here.';if(!silent)toast(e.message,true)}
+ return true;
+ }catch(e){$('#sync').textContent='Connection lost. Your unsaved edits are still here.';if(!silent)toast(e.message,true);return false}
+ finally{PC_RELOADING--}
 }
 function syncLabel(){ $('#sync').textContent=`${D.jobs.length} jobs · spreadsheet connected`; }
 async function boot(){
@@ -104,7 +120,7 @@ async function boot(){
  const settings=document.createElement('a');
  settings.className='btn ghost';settings.href='/settings';settings.textContent='Settings';
  $('#sync').parentNode.append(settings,b);
- setInterval(async()=>{if(busy||document.hidden)return;await pcWrites();await pcHealth();if(busy)return;try{const d=await pcFetch('/api/version');if(!busy&&(d.version!==D.version||d.fitVersion!==D.fitVersion))await reloadJobs(true)}catch{}},5000);
+ setInterval(async()=>{if(busy||document.hidden)return;await pcWrites();await pcHealth();if(busy)return;try{if(PC_RELOAD_OWED){if(!PC_RELOADING)await reloadJobs(true);return}const d=await pcFetch('/api/version');if(!busy&&(d.version!==D.version||d.fitVersion!==D.fitVersion))await reloadJobs(true)}catch{}},5000);
 }
 async function waitForChoiceSave(id){
  for(;;){
@@ -117,28 +133,33 @@ async function waitForChoiceSave(id){
 }
 let PC_POST_QUEUE=Promise.resolve();
 function post(url,p){
+ PC_EDITS++;
  const run=()=>postNow(url,p);
  const next=PC_POST_QUEUE.then(run,run);
  PC_POST_QUEUE=next.catch(()=>{});
  return next;
 }
 async function postNow(url,p){
+ PC_EDITS++;
+ let payload=null;
  try{
  if(PC_WAITING){toast('An edit is waiting. Check the save message at the top first.',true);return null}
  const j=p.id?(p.sheet==='Contacts'?D.contacts:D.jobs).find(j=>j._id===p.id):null;
- const payload={...p,version:D.version,requestId:crypto.randomUUID()};
+ payload={...p,version:D.version,requestId:crypto.randomUUID()};
  if(j){payload.row=j._row;payload.expect=p.sheet==='Contacts'?{Person:j.Person}:{Company:j.Company,Role:j.Role}}
+ PC_QUIET.add(payload.requestId);  // quiet before sending: a poll may see it saved before this reply
  let d=await pcFetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
  if(d.queued){
+  PC_QUIET.delete(payload.requestId);  // it waits: the bar reports the wait and, later, the save
   await pcWrites();
   const stageChange=url==='/api/update'&&p.sheet!=='Contacts'&&Object.hasOwn(p,'status');
   if(url!=='/api/star'&&!stageChange){toast('Your edit is waiting for Excel. It is not saved to the spreadsheet yet.',true);return null}
   d=await waitForChoiceSave(d.write.id);
  }
- D.version=d.version;
+ PC_EDITS++;D.version=d.version;
  await pcWrites();
  if(url==='/api/add')await reloadJobs(true);
  return d;
- }catch(e){await pcWrites();toast(e.message,true);return null}
+ }catch(e){PC_QUIET.delete(payload?.requestId);await pcWrites();toast(e.message,true);return null}
 }
 function openSoon(id){if(byKey(id))openJob(id)}
