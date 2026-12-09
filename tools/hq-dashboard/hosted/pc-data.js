@@ -9,6 +9,9 @@ async function pcHealth(){try{const h=await pcFetch('/api/health');let el=docume
 // Save notices are UI state only.
 let PC_SAVE_STAMP='',PC_SAVE_TIMER,PC_SAVE_FADE,PC_SAVE_ERROR=false,PC_SAVE_POINTER=false;
 let PC_SAVE_SEEN=null;
+// CHQ-43: this page's own saves are confirmed by their own message. Announcing them again in the bar above
+// the views pushed the page down just as the next click was aimed, so their 'saved' stays quiet here.
+const PC_QUIET=new Set();
 function pcSaveHold(box){return PC_SAVE_POINTER||box.contains(document.activeElement)}
 function pcSaveStop(box){clearTimeout(PC_SAVE_TIMER);clearTimeout(PC_SAVE_FADE);box.classList.remove('pc-save-fade')}
 function pcSaveArm(box){
@@ -58,7 +61,7 @@ async function pcWrites(){
  try{const data=await pcFetch('/api/writes'),items=data.writes||[];
  // Finished edits from before this page opened must never announce in this session.
  if(PC_SAVE_SEEN===null)PC_SAVE_SEEN=new Set(items.filter(w=>['saved','cancelled'].includes(w.status)).map(w=>w.id));
- const notices=items.filter(w=>!PC_SAVE_SEEN.has(w.id));
+ const notices=items.filter(w=>!PC_SAVE_SEEN.has(w.id)&&!(w.status==='saved'&&PC_QUIET.has(w.id)));
  const pending=notices.filter(w=>['waiting','applying'].includes(w.status));
  const errors=notices.filter(w=>['conflict','needs_check','failed'].includes(w.status));
  // Preserve the queue's existing edit-blocking policy, including across connection loss.
@@ -84,15 +87,18 @@ async function pcFetch(path,options={}){
 }
 // CHQ-43: a reload reply is older than the page when a newer reload was asked for, or a save was queued, sent
 // or answered after it was asked for; drawing it would undo the save and roll back D.version.
-// A newer reload draws instead; after a save moved on, ask again so the change still gets drawn.
-let PC_DATA_ASKED=0,PC_EDITS=0;
-async function reloadJobs(silent=false){
- const asked=++PC_DATA_ASKED,edits=PC_EDITS;
+// A newer reload draws instead (and is waited for); after a save moved on, ask again. Until a reply is drawn
+// the reload stays owed, and the 5-second poll repays it even when the version looks current.
+let PC_DATA_ASKED=0,PC_EDITS=0,PC_RELOAD=null,PC_RELOAD_OWED=false;
+function reloadJobs(silent=false){return PC_RELOAD=reloadOnce(silent)}
+async function reloadOnce(silent){
+ const asked=++PC_DATA_ASKED,edits=PC_EDITS;PC_RELOAD_OWED=true;
  try{const d=await pcFetch('/api/data');
- if(edits!==PC_EDITS&&asked===PC_DATA_ASKED)return reloadJobs(silent);
- if(asked===PC_DATA_ASKED){Object.assign(D,d);
+ if(asked!==PC_DATA_ASKED){await PC_RELOAD;if(!silent)toast('Reloaded from your spreadsheet');return}
+ if(edits!==PC_EDITS)return reloadOnce(silent);
+ PC_RELOAD_OWED=false;Object.assign(D,d);
  D.jobs.forEach(j=>{enrich(j);if(NOTED.has(j._id))j._noteSaved=true});
- linkSiblings();READY=true;fillAdd();render();syncLabel()}
+ linkSiblings();READY=true;fillAdd();render();syncLabel();
  if(!silent)toast('Reloaded from your spreadsheet');
  }catch(e){$('#sync').textContent='Connection lost. Your unsaved edits are still here.';if(!silent)toast(e.message,true)}
 }
@@ -111,7 +117,7 @@ async function boot(){
  const settings=document.createElement('a');
  settings.className='btn ghost';settings.href='/settings';settings.textContent='Settings';
  $('#sync').parentNode.append(settings,b);
- setInterval(async()=>{if(busy||document.hidden)return;await pcWrites();await pcHealth();if(busy)return;try{const d=await pcFetch('/api/version');if(!busy&&(d.version!==D.version||d.fitVersion!==D.fitVersion))await reloadJobs(true)}catch{}},5000);
+ setInterval(async()=>{if(busy||document.hidden)return;await pcWrites();await pcHealth();if(busy)return;try{if(PC_RELOAD_OWED){await reloadJobs(true);return}const d=await pcFetch('/api/version');if(!busy&&(d.version!==D.version||d.fitVersion!==D.fitVersion))await reloadJobs(true)}catch{}},5000);
 }
 async function waitForChoiceSave(id){
  for(;;){
@@ -137,11 +143,10 @@ async function postNow(url,p){
  const j=p.id?(p.sheet==='Contacts'?D.contacts:D.jobs).find(j=>j._id===p.id):null;
  const payload={...p,version:D.version,requestId:crypto.randomUUID()};
  if(j){payload.row=j._row;payload.expect=p.sheet==='Contacts'?{Person:j.Person}:{Company:j.Company,Role:j.Role}}
+ PC_QUIET.add(payload.requestId);  // quiet before sending: a poll may see it saved before this reply
  let d=await pcFetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
- // CHQ-43: a save that went through at once is confirmed by its own message; announcing it again in the
- // bar above the views pushed the page down just as the next click was aimed.
- if(!d.queued&&d.writeId&&PC_SAVE_SEEN)PC_SAVE_SEEN.add(d.writeId);
  if(d.queued){
+  PC_QUIET.delete(payload.requestId);  // it waits: the bar reports the wait and, later, the save
   await pcWrites();
   const stageChange=url==='/api/update'&&p.sheet!=='Contacts'&&Object.hasOwn(p,'status');
   if(url!=='/api/star'&&!stageChange){toast('Your edit is waiting for Excel. It is not saved to the spreadsheet yet.',true);return null}

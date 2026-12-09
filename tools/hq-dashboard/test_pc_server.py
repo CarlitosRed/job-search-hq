@@ -419,13 +419,16 @@ class Integration(unittest.TestCase):
         poll = threading.Thread(target=lambda: replies.append(self.request('GET', '/api/writes')[0]), daemon=True)
         poll.start()
         self.assertTrue(reading.wait(5))
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join()
-        self.assertFalse(self.server.wait_for_requests(0.3), 'the held poll counts as a running request')
-        release.set()
-        self.assertTrue(self.server.wait_for_requests(5))
-        # Nothing may still hold the queue file once the last request is answered.
+        server_loop = self.thread
+
+        def release_after_the_server_loop_ends():
+            server_loop.join(10)
+            time.sleep(0.5)  # stop_server() without its wait would already be past this point
+            release.set()
+
+        threading.Thread(target=release_after_the_server_loop_ends, daemon=True).start()
+        self.stop_server()
+        # Nothing may still hold the queue file once the server is stopped.
         queue_file = self.state / 'pending-writes.sqlite3'
         queue_file.rename(queue_file.with_suffix('.moved'))
         poll.join(5)
@@ -1286,6 +1289,9 @@ try {
                 self.assertTrue(result['ok'], result['lines'] if 'lines' in result else result)
                 if name == 'desktop':
                     def move(stage, target):
+                        # CHQ-43: the page's last step of a save is a redraw. Aim only once the page (not just the
+                        # server) has finished the previous move, or the redraw can land inside the click.
+                        self.wait_until(lambda: page.evaluate('() => PENDING.size') == 0, 'the page did not finish the previous move')
                         # A save re-renders the board and closes an open menu, so retry the open-and-pick a few times.
                         for attempt in range(5):
                             try:
@@ -1331,9 +1337,15 @@ try {
         page.on('pageerror', lambda e: errors.append(str(e)))
         self.browser_login(page)
         expect(page.locator('#sync')).to_contain_text('2 jobs', timeout=10000)
+        self.wait_until(lambda: page.evaluate('() => PC_SAVE_SEEN !== null'),  # boot has read the saves made before the page
+                        'the page did not finish loading its save status')
         page.click('.seg [data-v="board"]')
         page.locator('.jobviews [data-jv="all"]').click()
         return browser, page, errors
+
+    def stop_page_poll(self, page):
+        # The 5-second poll skips hidden pages; the test then decides when each reload or save notice runs.
+        page.evaluate("() => Object.defineProperty(document, 'hidden', {configurable: true, get: () => true})")
 
     def wait_until(self, check, message, seconds=10):
         end = time.monotonic() + seconds
@@ -1381,6 +1393,7 @@ try {
         from playwright.sync_api import sync_playwright, expect
         with sync_playwright() as p:
             browser, page, errors = self.board_with_two_jobs(p)
+            self.stop_page_poll(page)
             # The 5-second poll starts a reload; its reply is slow and arrives after the move below.
             page.evaluate("""() => { const f = window.fetch; let armed = true; window.HELD = [];
                 window.fetch = (u, o) => { const r = f(u, o); if (!armed || !String(u).includes('/api/data')) return r;
@@ -1410,6 +1423,7 @@ try {
         from playwright.sync_api import sync_playwright
         with sync_playwright() as p:
             browser, page, errors = self.board_with_two_jobs(p)
+            self.stop_page_poll(page)
             page.evaluate("""() => { const f = window.fetch; let armed = true; window.HELD = [];
                 window.fetch = (u, o) => {
                     if (String(u).includes('/api/update')) return Promise.reject(new TypeError('offline'));
@@ -1482,12 +1496,22 @@ try {
         from playwright.sync_api import sync_playwright, expect
         with sync_playwright() as p:
             browser, page, errors = self.board_with_two_jobs(p)
+            self.stop_page_poll(page)
             top = "() => Math.round(document.querySelector('.board-cols').getBoundingClientRect().top)"
             before = page.evaluate(top)
-            page.evaluate("() => setStatus(D.jobs.find(j => j.Company === 'Example Company'), 'Apply')")
-            self.wait_until(lambda: page.evaluate('() => PENDING.size') == 0 and self.status_of('Example Company') == 'Apply',
-                            'precondition: the move saved and the page finished it')
+            # Hold the save's reply; meanwhile the poll (run here by hand) already sees the save as done.
+            page.evaluate("""() => { const f = window.fetch; let armed = true; window.HELD = [];
+                window.fetch = (u, o) => { const r = f(u, o); if (!armed || !String(u).includes('/api/update')) return r;
+                    armed = false; return r.then(x => new Promise(done => window.HELD.push(() => done(x)))); };
+                setStatus(D.jobs.find(j => j.Company === 'Example Company'), 'Apply') }""")
+            self.wait_until(lambda: page.evaluate('() => HELD.length') == 1
+                            and [w['status'] for w in self.app.queue.recent()] == ['saved'], 'precondition: saved, reply held')
+            page.evaluate('() => pcWrites()')
+            self.assertEqual(page.evaluate(top), before, 'the board moved when the poll announced the save')
+            page.evaluate('() => HELD.forEach(done => done())')
+            self.wait_until(lambda: page.evaluate('() => PENDING.size') == 0, 'the page did not finish the move')
             expect(page.locator('#tmsg')).to_contain_text('Review → Apply')
+            page.evaluate('() => pcWrites()')
             self.assertEqual(page.evaluate(top), before, 'the board moved when the save was announced')
             self.assertTrue(page.locator('#pc-saves').is_hidden(), 'the save is announced once, by its own message')
             self.assertEqual(errors, [])
