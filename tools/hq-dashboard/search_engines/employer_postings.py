@@ -17,14 +17,17 @@ def load_component(name):
 
 boards = load_component('job_search')
 workable = load_component('workable_search')
+posting_hosts = load_component('source_capabilities').EMPLOYER_POSTING_HOSTS
 
 LABEL = 'Employer posting APIs'
 TIMEOUT_REASON = 'The employer API request timed out.'
 UNREAD_REASON = 'The employer API could not read the posting.'
 TOKEN = r'[\w-]{1,80}'
 UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
-LEVER_HOSTS = {'jobs.lever.co': 'api.lever.co', 'jobs.eu.lever.co': 'api.eu.lever.co'}
-WORKABLE_HOST = 'apply.workable.com'
+WORKDAY_HOST_PATTERN = re.compile(r'([a-z0-9-]{1,80})\.wd[0-9]+\.' + re.escape(posting_hosts['workday']))
+ASHBY_HOSTS = posting_hosts['ashby']
+LEVER_HOSTS = posting_hosts['lever']
+WORKABLE_HOST = posting_hosts['workable']
 
 
 def target(url):
@@ -32,7 +35,7 @@ def target(url):
         return None
     parsed = urlsplit(url)
     host, path = parsed.hostname, parsed.path
-    workday = re.fullmatch(r'([a-z0-9-]{1,80})\.wd[0-9]+\.myworkdayjobs\.com', host)
+    workday = WORKDAY_HOST_PATTERN.fullmatch(host)
     if workday:
         match = re.fullmatch(rf'/(?:(?i:[a-z]{{2}}(?:-[a-z]{{2}})?)/)?({TOKEN})(/job(?:/{TOKEN})+)',
                              path, re.ASCII)
@@ -41,12 +44,12 @@ def target(url):
             board = workday[1]
             return dict(provider='workday', board=board, posting_id=job_path.rsplit('/', 1)[1],
                         api_url=f'https://{host}/wday/cxs/{board}/{site}{job_path}')
-    elif host == 'jobs.ashbyhq.com':
+    elif host == ASHBY_HOSTS['posting']:
         match = re.fullmatch(rf'/({TOKEN})/({UUID})(?:/application)?', path, re.ASCII | re.I)
         if match:
             board, posting_id = match.groups()
             return dict(provider='ashby', board=board, posting_id=posting_id,
-                        api_url=f'https://api.ashbyhq.com/posting-api/job-board/{board}')
+                        api_url=f'https://{ASHBY_HOSTS["api"]}/posting-api/job-board/{board}')
     elif host in LEVER_HOSTS:
         match = re.fullmatch(rf'/({TOKEN})/({TOKEN})(?:/apply)?', path, re.ASCII)
         if match:

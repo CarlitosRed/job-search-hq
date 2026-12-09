@@ -2,6 +2,13 @@
 
 ADZUNA_MARKETS = frozenset('at au be br ca ch de es fr gb in it mx nl nz pl sg us za'.split())
 
+EMPLOYER_POSTING_HOSTS = {
+    'workday': 'myworkdayjobs.com',
+    'ashby': {'posting': 'jobs.ashbyhq.com', 'api': 'api.ashbyhq.com'},
+    'lever': {'jobs.lever.co': 'api.lever.co', 'jobs.eu.lever.co': 'api.eu.lever.co'},
+    'workable': 'apply.workable.com',
+}
+
 CAPABILITIES = {
     'adzuna': dict(markets=ADZUNA_MARKETS, age_filter=True),
     'careerjet': dict(locales=None, age_filter=False, page_size=100, max_pages=10),
