@@ -82,13 +82,15 @@ async function pcFetch(path,options={}){
  if(r.status===401){location.assign('/login');throw Error('Please sign in again.')}
  const d=await r.json();if(!r.ok)throw Error(d.error||'Could not complete this change.');return d;
 }
-// CHQ-43: a reload reply is dropped when a newer reload was asked for, or a save was queued, sent or answered
-// after it was asked for: it is older than the page and would undo the save and roll back D.version.
+// CHQ-43: a reload reply is older than the page when a newer reload was asked for, or a save was queued, sent
+// or answered after it was asked for; drawing it would undo the save and roll back D.version.
+// A newer reload draws instead; after a save moved on, ask again so the change still gets drawn.
 let PC_DATA_ASKED=0,PC_EDITS=0;
 async function reloadJobs(silent=false){
  const asked=++PC_DATA_ASKED,edits=PC_EDITS;
  try{const d=await pcFetch('/api/data');
- if(asked===PC_DATA_ASKED&&edits===PC_EDITS){Object.assign(D,d);
+ if(edits!==PC_EDITS&&asked===PC_DATA_ASKED)return reloadJobs(silent);
+ if(asked===PC_DATA_ASKED){Object.assign(D,d);
  D.jobs.forEach(j=>{enrich(j);if(NOTED.has(j._id))j._noteSaved=true});
  linkSiblings();READY=true;fillAdd();render();syncLabel()}
  if(!silent)toast('Reloaded from your spreadsheet');
@@ -136,6 +138,9 @@ async function postNow(url,p){
  const payload={...p,version:D.version,requestId:crypto.randomUUID()};
  if(j){payload.row=j._row;payload.expect=p.sheet==='Contacts'?{Person:j.Person}:{Company:j.Company,Role:j.Role}}
  let d=await pcFetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+ // CHQ-43: a save that went through at once is confirmed by its own message; announcing it again in the
+ // bar above the views pushed the page down just as the next click was aimed.
+ if(!d.queued&&d.writeId&&PC_SAVE_SEEN)PC_SAVE_SEEN.add(d.writeId);
  if(d.queued){
   await pcWrites();
   const stageChange=url==='/api/update'&&p.sheet!=='Contacts'&&Object.hasOwn(p,'status');

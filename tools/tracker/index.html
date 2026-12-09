@@ -1859,7 +1859,7 @@ function render(){if(pressTimer){heldRender=true;return}const keep=$$("textarea[
  const openMoveKey=$(".bcard-move-menu:not([hidden])")?.closest("[data-k]")?.dataset.k||"";
  document.body.dataset.view=document.documentElement.dataset.view=S.view;
  renderInner();
- if(openMoveKey){const mw=$(`.board [data-k="${CSS.escape(openMoveKey)}"] .bcard-move-wrap`),mm=mw?.querySelector(".bcard-move-menu"),mb=mw?.querySelector(".bcard-move-btn");if(mm&&mb){mm.hidden=false;mb.setAttribute("aria-expanded","true")}}
+ if(openMoveKey){const mw=$(`.board [data-k="${CSS.escape(openMoveKey)}"] .bcard-move-wrap`),mm=mw?.querySelector(".bcard-move-menu"),mb=mw?.querySelector(".bcard-move-btn");if(mm&&mb){mm.hidden=false;mb.setAttribute("aria-expanded","true");if(focused?.matches?.(".bcard-move-item")&&!focused.isConnected)mm.querySelector(`[data-moveto="${CSS.escape(focused.dataset.moveto)}"]`)?.focus()}}
  for(const k of openRequirements){const details=$(`[data-k="${CSS.escape(k)}"] .judge-requirements`);if(details)details.open=true}
  if(focused?.dataset.drawerTrigger&&!focused.isConnected&&document.activeElement===document.body)restoreDrawerTrigger(focused);
  keep.forEach(([k,v,f,pos])=>{$$(`[data-k="${CSS.escape(k)}"] textarea[data-note]`).forEach(t=>{t.value=v;noteState(t);if(f){t.focus();t.setSelectionRange(pos,pos)}})});

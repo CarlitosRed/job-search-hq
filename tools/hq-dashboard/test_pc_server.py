@@ -407,24 +407,29 @@ class Integration(unittest.TestCase):
         """CHQ-43: a page poll still being answered when a test ends must not keep the queue file open."""
         self.login()
         reading, release = threading.Event(), threading.Event()
-        recent = self.app.queue.recent
+        recent, replies = self.app.queue.recent, []
 
         def slow_recent():
             with self.app.queue.connect():  # the poll holds the queue file, as a slow computer does
                 reading.set()
-                release.wait(5)
+                release.wait(10)
             return recent()
 
         self.app.queue.recent = slow_recent
-        poll = threading.Thread(target=self.request, args=('GET', '/api/writes'), daemon=True)
+        poll = threading.Thread(target=lambda: replies.append(self.request('GET', '/api/writes')[0]), daemon=True)
         poll.start()
         self.assertTrue(reading.wait(5))
-        threading.Timer(0.5, release.set).start()
-        self.stop_server()
-        # Nothing may still hold the queue file once the server is stopped.
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+        self.assertFalse(self.server.wait_for_requests(0.3), 'the held poll counts as a running request')
+        release.set()
+        self.assertTrue(self.server.wait_for_requests(5))
+        # Nothing may still hold the queue file once the last request is answered.
         queue_file = self.state / 'pending-writes.sqlite3'
         queue_file.rename(queue_file.with_suffix('.moved'))
         poll.join(5)
+        self.assertEqual(replies, [200])
 
     def request(self, method, path, data=None, origin=True, host=None):
         headers = {'Host': host or self.app.host, 'Cookie': self.cookie}
@@ -1353,15 +1358,15 @@ try {
             # Hold the first save's reply, as a slow computer does, so the second move happens during it.
             page.evaluate("""() => { const f = window.fetch; let armed = true; window.HELD = [];
                 window.fetch = (u, o) => { const r = f(u, o); if (!armed || !String(u).includes('/api/update')) return r;
-                    armed = false; return r.then(x => new Promise(done => window.HELD.push(() => done(x)))); }; }""")
-            page.evaluate("() => { setStatus(D.jobs.find(j => j.Company === 'Example Company'), 'Apply') }")
+                    armed = false; return r.then(x => new Promise(done => window.HELD.push(() => done(x)))); };
+                setStatus(D.jobs.find(j => j.Company === 'Example Company'), 'Apply') }""")
             self.wait_until(lambda: page.evaluate('() => HELD.length') == 1 and self.status_of('Example Company') == 'Apply',
                             'precondition: the first move is saved and its reply is held')
             page.evaluate("() => { setStatus(D.jobs.find(j => j.Company === 'Second Company'), 'Rejected') }")
             page.evaluate('() => HELD.forEach(done => done())')
-            self.wait_until(lambda: self.status_of('Second Company') == 'Rejected',
+            self.wait_until(lambda: self.status_of('Second Company') == 'Rejected'
+                            and [w['status'] for w in self.app.queue.recent()] == ['saved', 'saved'],
                             lambda: 'the second move was not saved: ' + repr([(w['label'], w['status']) for w in self.app.queue.recent()]))
-            self.assertEqual([w['status'] for w in self.app.queue.recent()], ['saved', 'saved'])
             expect(page.locator('.col[data-stage="apply"]')).to_contain_text('Example Company')
             expect(page.locator('.col[data-stage="rejected"]')).to_contain_text('Second Company')
             self.assertEqual(errors, [])
@@ -1379,8 +1384,8 @@ try {
             # The 5-second poll starts a reload; its reply is slow and arrives after the move below.
             page.evaluate("""() => { const f = window.fetch; let armed = true; window.HELD = [];
                 window.fetch = (u, o) => { const r = f(u, o); if (!armed || !String(u).includes('/api/data')) return r;
-                    armed = false; return r.then(x => new Promise(done => window.HELD.push(() => done(x)))); }; }""")
-            page.evaluate('() => { window.STALE = reloadJobs(true) }')
+                    armed = false; return r.then(x => new Promise(done => window.HELD.push(() => done(x)))); };
+                window.STALE = reloadJobs(true) }""")
             self.wait_until(lambda: page.evaluate('() => HELD.length') == 1, 'precondition: the background reload is held')
             page.evaluate("() => { setStatus(D.jobs.find(j => j.Company === 'Example Company'), 'Apply') }")
             self.wait_until(lambda: self.status_of('Example Company') == 'Apply' and page.evaluate('() => PENDING.size') == 0,
@@ -1391,9 +1396,53 @@ try {
                              [self.app.version()['version'], 'Apply'], 'the late reload put back the old version and stage')
             expect(page.locator('.col[data-stage="apply"]')).to_contain_text('Example Company', timeout=1000)
             page.evaluate("() => { setStatus(D.jobs.find(j => j.Company === 'Second Company'), 'Rejected') }")
-            self.wait_until(lambda: self.status_of('Second Company') == 'Rejected',
+            self.wait_until(lambda: self.status_of('Second Company') == 'Rejected'
+                            and [w['status'] for w in self.app.queue.recent()] == ['saved', 'saved'],
                             lambda: 'the next move was refused: ' + repr([(w['label'], w['status']) for w in self.app.queue.recent()]))
-            self.assertEqual([w['status'] for w in self.app.queue.recent()], ['saved', 'saved'])
+            self.assertEqual(errors, [])
+            browser.close()
+
+    def test_reload_dropped_for_a_save_is_asked_again(self):
+        """CHQ-43 review: a reload reply dropped because a save started must still get the change drawn.
+
+        Here the save fails, so no later reload follows it; the dropped reload has to ask again itself.
+        """
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            browser, page, errors = self.board_with_two_jobs(p)
+            page.evaluate("""() => { const f = window.fetch; let armed = true; window.HELD = [];
+                window.fetch = (u, o) => {
+                    if (String(u).includes('/api/update')) return Promise.reject(new TypeError('offline'));
+                    const r = f(u, o); if (!armed || !String(u).includes('/api/data')) return r;
+                    armed = false; return r.then(x => new Promise(done => window.HELD.push(() => done(x)))); };
+                window.SLOW = reloadJobs(true) }""")
+            self.wait_until(lambda: page.evaluate('() => HELD.length') == 1, 'precondition: the reload is held')
+            wb = openpyxl.load_workbook(self.book)  # a change made in Excel: no save notice will announce it
+            wb.active.cell(2, 4).value = 'Apply'
+            wb.save(self.book)
+            wb.close()
+            # A save starts and fails while the reload is out, so nothing reloads after it.
+            self.assertIsNone(page.evaluate("() => post('/api/update', {id: D.jobs[1]._id, sheet: D.jobs[1]._sheet, note: 'x'})"))
+            page.evaluate('() => { HELD.forEach(done => done()); return window.SLOW }')
+            self.assertEqual(page.evaluate("() => [D.version, D.jobs.find(j => j.Company === 'Example Company')['My status']]"),
+                             [self.app.version()['version'], 'Apply'], 'the change made elsewhere was never drawn')
+            self.assertEqual(errors, [])
+            browser.close()
+
+    def test_redraw_keeps_focus_in_an_open_move_menu(self):
+        """CHQ-43 review: a redraw (held until after a press, or from a poll) keeps keyboard focus in an open Move menu."""
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            browser, page, errors = self.board_with_two_jobs(p)
+            page.click('.col[data-stage="review"] [data-act="open-move"]')
+            before = page.evaluate('() => document.activeElement.dataset.moveto')
+            self.assertTrue(before, 'precondition: opening the menu focuses its first item')
+            page.evaluate('() => render()')
+            self.assertEqual(page.evaluate('() => [document.activeElement.isConnected, document.activeElement.dataset.moveto, '
+                                           'document.activeElement.closest(".bcard-move-menu")?.hidden === false]'), [True, before, True],
+                             'the redraw took keyboard focus out of the open Move menu')
+            page.keyboard.press('ArrowDown')
+            self.assertNotEqual(page.evaluate('() => document.activeElement.dataset.moveto'), before, 'arrow keys still move in the menu')
             self.assertEqual(errors, [])
             browser.close()
 
@@ -1420,6 +1469,27 @@ try {
             self.wait_until(lambda: self.status_of('Example Company') == 'Apply',
                             lambda: 'the click during the redraw was lost; stage is ' + self.status_of('Example Company'))
             expect(page.locator('.col[data-stage="apply"]')).to_contain_text('Example Company')
+            self.assertEqual(errors, [])
+            browser.close()
+
+    def test_a_saved_move_does_not_shift_the_board(self):
+        """CHQ-43: the board stays put after a move saves, so the next click lands where it was aimed.
+
+        CI lost the second move in test_board_stages_browser after the first fix: the "Saved to your
+        spreadsheet" bar appeared above the board just after the first save and pushed it 59 px down
+        between the click's aim and the click. The move's own message already confirms the save.
+        """
+        from playwright.sync_api import sync_playwright, expect
+        with sync_playwright() as p:
+            browser, page, errors = self.board_with_two_jobs(p)
+            top = "() => Math.round(document.querySelector('.board-cols').getBoundingClientRect().top)"
+            before = page.evaluate(top)
+            page.evaluate("() => setStatus(D.jobs.find(j => j.Company === 'Example Company'), 'Apply')")
+            self.wait_until(lambda: page.evaluate('() => PENDING.size') == 0 and self.status_of('Example Company') == 'Apply',
+                            'precondition: the move saved and the page finished it')
+            expect(page.locator('#tmsg')).to_contain_text('Review → Apply')
+            self.assertEqual(page.evaluate(top), before, 'the board moved when the save was announced')
+            self.assertTrue(page.locator('#pc-saves').is_hidden(), 'the save is announced once, by its own message')
             self.assertEqual(errors, [])
             browser.close()
 
@@ -2574,6 +2644,15 @@ class IntegrationSQLite(Integration):
         self.skipTest('Board saves are checked in Excel mode; the page does not depend on the store.')
 
     def test_move_click_survives_a_redraw_during_the_press(self):
+        self.skipTest('Board saves are checked in Excel mode; the page does not depend on the store.')
+
+    def test_reload_dropped_for_a_save_is_asked_again(self):
+        self.skipTest('Board saves are checked in Excel mode; the page does not depend on the store.')
+
+    def test_redraw_keeps_focus_in_an_open_move_menu(self):
+        self.skipTest('Board saves are checked in Excel mode; the page does not depend on the store.')
+
+    def test_a_saved_move_does_not_shift_the_board(self):
         self.skipTest('Board saves are checked in Excel mode; the page does not depend on the store.')
 
     def test_overview_empty_history_and_same_origin_browser(self):
