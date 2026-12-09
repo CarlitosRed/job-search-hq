@@ -19,6 +19,8 @@ boards = load_component('job_search')
 workable = load_component('workable_search')
 
 LABEL = 'Employer posting APIs'
+TIMEOUT_REASON = 'The employer API request timed out.'
+UNREAD_REASON = 'The employer API could not read the posting.'
 TOKEN = r'[\w-]{1,80}'
 UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
 LEVER_HOSTS = {'jobs.lever.co': 'api.lever.co', 'jobs.eu.lever.co': 'api.eu.lever.co'}
@@ -93,7 +95,7 @@ def fetch_posting(fetch, url, wait):
                 if attempt == 0:
                     wait(1)
                     continue
-                return None, result('unread', 'The employer API request timed out.')
+                return None, result('unread', TIMEOUT_REASON)
             return None, result('unread', 'The employer API could not be reached.')
         except ValueError:
             return None, result('unread', 'The employer API did not return readable posting data.')
@@ -177,6 +179,13 @@ def normalize_posting(posting, raw, today, company, languages):
 
 
 def read(url, fetch, today, *, company='', resolve=None, wait=time.sleep, cache=None, languages=()):
+    try:
+        return _read(url, fetch, today, company, resolve, wait, cache, languages)
+    except Exception:
+        return result('unread', UNREAD_REASON)
+
+
+def _read(url, fetch, today, company, resolve, wait, cache, languages):
     posting = target(url)
     if not posting:
         return result('unread', 'This link does not identify a supported employer posting.')
@@ -206,7 +215,7 @@ def read(url, fetch, today, *, company='', resolve=None, wait=time.sleep, cache=
         posting_id = posting['posting_id'].casefold()
         row = next((item for item in rows if item['id'].casefold() == posting_id), None)
         if row is None:
-            return result('closed', 'The posting is no longer on the employer board.')
+            return result('unread', 'The posting was missing from the public Ashby job list.')
         raw = row
     elif provider == 'workday':
         info = raw.get('jobPostingInfo')

@@ -473,13 +473,15 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
         page_errors.extend(f'Skipped {domain} because automatic reading is disabled for that host.'
                            for domain in dict.fromkeys(careers.host(url) for url in urls if read_disallowed(url)))
 
+        def pace_careers_host(domain):
+            time.sleep(max(0, last.get(domain, 0) + careers.PACE - time.monotonic()))
+            last[domain] = time.monotonic()
+
         def polite(url):
             if url.split('#', 1)[0] in text_lead_urls:
                 return None
-            domain = careers.host(url)
             if page is page_request:
-                time.sleep(max(0, last.get(domain, 0) + careers.PACE - time.monotonic()))
-                last[domain] = time.monotonic()
+                pace_careers_host(careers.host(url))
             response = page(url)
             if response and len(response) > 3 and is_lead(response[3]):
                 return None
@@ -520,7 +522,8 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
         agent_reasons = {url: row['reason'] for url, row in agent_rows.items()}
         if agent_reasons:
             postings = load('employer_postings')
-            posting_cache, api_last = {}, {}
+            posting_cache, api_errors = {}, {}
+            timed_out_hosts = set()
 
             def fetch_posting(method, url):
                 domain = careers.host(url)
@@ -529,10 +532,17 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
                 if read_disallowed(url):
                     raise ReadStopped(links.READ_DISALLOWED_REASON)
                 if api is api_request:
-                    time.sleep(max(0, api_last.get(domain, 0) + careers.PACE - time.monotonic()))
-                    api_last[domain] = time.monotonic()
+                    pace_careers_host(domain)
                 # The posting reader handles HTTP errors without blocking the entire host.
-                return api(method, url, None, timeout=careers.TIMEOUT)
+                try:
+                    return api(method, url, None, timeout=careers.TIMEOUT)
+                except SiteBlocked:
+                    blocked[domain] = SITE_BLOCKED
+                    raise
+                except search.boards.BoardReadError as error:
+                    if error.explanation == 'timed out reading its response':
+                        raise TimeoutError(error.explanation) from error
+                    raise
 
             def resolve_posting(url):
                 answer = polite(url)
@@ -547,29 +557,46 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
             agent_urls = []
             for url, row in agent_rows.items():
                 target = postings.target(url)
-                if not target or careers.host(url) in blocked:
+                page_host = careers.host(url)
+                api_host = careers.host(target['api_url'] or url) if target else ''
+                if not target or page_host in blocked or api_host in timed_out_hosts:
                     agent_urls.append(url)
                     continue
-                reading = postings.read(url, fetch_posting, day, company=row['company'], resolve=resolve_posting,
-                                        wait=time.sleep, cache=posting_cache,
-                                        languages=prefs.search['posting_languages'])
-                if reading['state'] == 'open':
-                    job = reading['job']
+                try:
+                    reading = postings.read(url, fetch_posting, day, company=row['company'], resolve=resolve_posting,
+                                            wait=time.sleep, cache=posting_cache,
+                                            languages=prefs.search['posting_languages'])
+                    state, reason = reading['state'], reading['reason']
+                    if state == 'open':
+                        job = reading['job']
+                        job_link = job['link'].split('#', 1)[0]
+                except Exception:
+                    state, reason = 'unread', postings.UNREAD_REASON
+
+                if state == 'open':
                     agent_jobs.append(job)
-                    agent_reasons.setdefault(job['link'].split('#', 1)[0], row['reason'])
-                elif reading['state'] == 'closed':
+                    agent_reasons.setdefault(job_link, agent_reasons.pop(url, row['reason']))
+                elif state == 'closed':
                     agent_jobs.append(dict(provider=target['provider'], company=row['company'], title=row['title'],
                                            link=url, posting_id=target['posting_id'], open=False))
                 else:
+                    if blocked.get(api_host) == SITE_BLOCKED:
+                        blocked[page_host] = SITE_BLOCKED
+                        reason = SITE_BLOCKED
+                    if reason == postings.TIMEOUT_REASON:
+                        timed_out_hosts.add(api_host)
                     agent_urls.append(url)
-                    if reading['reason'] not in page_errors:
-                        page_errors.append(reading['reason'])
+                    api_errors[url] = reason
+
+            def confirm_agent_page(url):
+                api_errors.pop(url, None)
 
             agent_page_jobs, _, detected, errors = careers.read(
                 read_agent_page, agent_urls, day, blocked, lead_hosts=prefs.search['lead_hosts'],
-                languages=prefs.search['posting_languages'])
+                languages=prefs.search['posting_languages'], on_posting=confirm_agent_page)
             agent_jobs.extend(agent_page_jobs)
             page_errors.extend(errors)
+            page_errors.extend(reason for reason in dict.fromkeys(api_errors.values()) if reason not in page_errors)
             direct = [board for url in agent_urls if careers.host(url) not in blocked
                       and (board := careers.board_for(url))]
             for board in [*detected, *direct]:

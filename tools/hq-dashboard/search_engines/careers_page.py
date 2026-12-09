@@ -209,7 +209,7 @@ def posting(raw, url, today, languages=()):
     return job
 
 
-def read(fetch, urls, today=None, blocked=None, closed=None, *, lead_hosts=(), languages=()):
+def read(fetch, urls, today=None, blocked=None, closed=None, *, lead_hosts=(), languages=(), on_posting=None):
     today = today or date.today()
     if closed is None:
         closed = lambda text: posting_text.closed_notice(text, languages)
@@ -264,6 +264,8 @@ def read(fetch, urls, today=None, blocked=None, closed=None, *, lead_hosts=(), l
                 elif closed(visible):
                     job['open'] = False
                 jobs.append(job)
+                if on_posting is not None and not job.get('lead'):
+                    on_posting(link)
         for href in page.links[:300]:
             try:
                 child = urljoin(final, href)
