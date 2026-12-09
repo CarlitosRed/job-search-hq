@@ -11,6 +11,7 @@ Keep personal lead and contact data out of version control.
   For saved scores and stars, use the [PC dashboard setup](../../SETUP.md),
   then launch it with `python -I tools/hq-dashboard/server.py`.
 - Override the workbook with `TRACKER_XLSX` and the port with `TRACKER_PORT`. For testing, select a disposable fictional workbook.
+- The PC dashboard Overview defaults to a target of 5 applications per week. Change it on the **Settings** page.
 - The page records progress. A person submits applications and sends messages.
 - Follow [selftest.md](selftest.md) to check counts, flow and percentages.
 

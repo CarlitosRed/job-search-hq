@@ -375,12 +375,14 @@ class App:
             tracker_db = self.store_path
             try:
                 values = hq_settings.load()
+                d['weekly_target'] = hq_settings.weekly_target(values)
                 if not isinstance(values['daily_run'], dict):
                     values = dict(values, daily_run={})
                 daily_clock = daily_run.preferences.resolve(settings=values).clock
                 now = daily_clock.current()
                 clock_error = False
             except (OSError, ValueError, KeyError, TypeError):
+                d['weekly_target'] = 5
                 daily_clock = daily_run.preferences.DailyClock({})
                 now = daily_clock.current()
                 clock_error = True
@@ -627,7 +629,7 @@ def handler(app):
                     with app.auth_lock:
                         hq_settings.load(ROOT, defaults_root=APP)
                         hq_settings.save_ai_provider(ROOT, payload['provider'])
-                values = hq_settings.load(ROOT, defaults_root=APP)
+                values = hq_settings.load()
                 options = values['search_engines'].get('agent_search', {})
                 explicit = values['ai'].get('provider')
                 if action == 'key':
@@ -677,6 +679,9 @@ def handler(app):
                                      'text/html; charset=utf-8')
                 if self.path in ('/api/agent-settings', '/api/agent-settings/models'):
                     return self.agent_settings('models' if self.path.endswith('/models') else '')
+                if self.path == '/api/settings/weekly-target':
+                    values = hq_settings.load()
+                    return self.send(200, {'target': hq_settings.weekly_target(values)})
                 if url.path == '/api/to-review':
                     requested = parse_qs(url.query, keep_blank_values=True).get('profile', [None])
                     owner = app.review_owner(self.headers.get('Cookie', ''), requested[0])
@@ -797,13 +802,23 @@ def handler(app):
                                      '/api/ai/cv-trim/preview', '/api/ai/cv-trim/apply',
                                      '/api/agent-settings/key', '/api/agent-settings/preferences',
                                      '/api/agent-settings/authorize', '/api/agent-settings/sign-out',
-                                     '/api/agent-settings/provider'):
+                                     '/api/agent-settings/provider', '/api/settings/weekly-target'):
                     return self.send(404)
                 if content_type != 'application/json':
                     return self.send(415)
                 payload = json.loads(raw)
                 if not isinstance(payload, dict):
                     return self.send(400)
+                if self.path == '/api/settings/weekly-target':
+                    target = payload.get('target')
+                    try:
+                        with app.auth_lock:
+                            hq_settings.save_weekly_target(ROOT, target)
+                    except ValueError:
+                        return self.send(400, {'error': 'Choose a whole number between 1 and 50.'})
+                    except OSError:
+                        return self.send(400, {'error': 'Could not save the weekly target.'})
+                    return self.send(200, {'target': target})
                 if self.path.startswith('/api/agent-settings/'):
                     return self.agent_settings(self.path.rsplit('/', 1)[1], payload)
                 if self.path in ('/api/to-review/answer', '/api/to-review/filter', '/api/to-review/restore'):
