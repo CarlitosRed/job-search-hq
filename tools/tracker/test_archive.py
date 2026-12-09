@@ -1,4 +1,4 @@
-"""Offline checks for the 60-day archive move and the Old sheet (build step 02b).
+"""Offline checks for archiving old postings and unreviewed scan finds.
 
 Every workbook here is fictional and lives in a temporary folder.
 """
@@ -124,9 +124,12 @@ class Base(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='hq-archive-')
-        self.xlsx = prepare(self.tmp.name, self.with_old)
+        self.xlsx = self.prepare_tracker()
         self.db = store.db_path(self.xlsx)
         self.m = archive_module()
+
+    def prepare_tracker(self):
+        return prepare(self.tmp.name, self.with_old)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -282,6 +285,144 @@ class Apply(Base):
         self.assertNotIn('Archived Co', shown)
         self.assertNotIn('Old', [s['name'] for s in data['sheets']])
         self.assertEqual(len(shown), len(JOBS) + 2 - 6)
+
+
+class Unreviewed(Base):
+    scan_finds = {f'Scan Find {n}' for n in range(1, 9)}
+
+    def prepare_tracker(self):
+        xlsx = Path(self.tmp.name) / 'applications-tracker.xlsx'
+        rows = [(f'Scan Find {n}', 'Tracked', age)
+                for n, age in enumerate((90, None, 5, 5, 5, 5, 5, 5), 1)]
+        rows += [
+            ('Approved Old', 'Tracked', 90), ('Approved Fresh', 'Tracked', 5),
+            ('Moved Back', 'Tracked', 90),
+            ('Review Old', 'Review', 90), ('Review Fresh', 'Review', 5),
+            ('Chosen Apply', 'Apply', 5), ('Chosen Skipped', 'Skipped', 5),
+            ('Applied One', 'Applied', 5), ('Applied Two', 'Applied', 5),
+            ('Applied Three', 'Applied', 5), ('Chosen Interview', 'Interview', 5),
+            ('Chosen Offer', 'Offer', 5), ('Chosen Rejected', 'Rejected', 90),
+        ]
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = 'Jobs'
+        ws.append(HEAD)
+        for n, (company, status, age) in enumerate(rows, 1):
+            ws.append([n, company, 'Example Role', 'Remote', D(age) if age is not None else None,
+                       6, 'Good', status, None, f'https://example.com/jobs/{n}', f'Note for {company}'])
+        wb.save(xlsx)
+        wb.close()
+        self.assertTrue(store.migrate(xlsx, apply=True)['ok'])
+
+        storage = store.Store(store.db_path(xlsx))
+        try:
+            with storage.db:
+                ids = {row['company']: row['id'] for row in storage.db.execute('SELECT id, company FROM jobs')}
+                for company, _, age in rows:
+                    day = D(age) if age is not None else None
+                    storage.db.execute('UPDATE jobs SET posted_on=?, first_seen=? WHERE id=?',
+                                       (day, day, ids[company]))
+                for company, source in [('Scan Find 1', 'search'), ('Scan Find 3', 'search'),
+                                        ('Approved Old', 'search'),
+                                        ('Approved Old', 'owner_review'), ('Approved Fresh', 'owner_review')]:
+                    storage.link_posting(ids[company], 'fictional', 'lever', 'example',
+                                         f'{company}-{source}', source=source)
+                storage.db.execute('INSERT INTO moves(job_id, from_status, to_status, at, who) VALUES (?,?,?,?,?)',
+                                   (ids['Moved Back'], 'Review', 'Tracked', D(4) + 'T00:00:00+00:00', 'site'))
+        finally:
+            storage.close()
+        return xlsx
+
+    def test_dry_run_lists_only_scan_finds_and_writes_nothing(self):
+        before = digest(self.db), digest(self.xlsx), self.revision()
+        logs = self.xlsx.parent / 'logs'
+        backups = set(logs.iterdir()) if logs.exists() else set()
+        report = self.m.archive(self.xlsx, select='unreviewed')
+        self.assertTrue(report['ok'])
+        self.assertEqual(report['select'], 'unreviewed')
+        self.assertEqual(report['moved'], 8)
+        self.assertEqual({job['company'] for job in report['jobs']}, self.scan_finds)
+        self.assertIsNone(report['backup'])
+        self.assertEqual((digest(self.db), digest(self.xlsx), self.revision()), before)
+        self.assertEqual(set(logs.iterdir()) if logs.exists() else set(), backups)
+
+    def test_apply_preserves_archived_rows_and_keeps_the_13_chosen_jobs(self):
+        before = {row['company']: row for row in self.query('SELECT * FROM jobs')}
+        revision = self.revision()
+        self.assertEqual(len(before), 21)
+        report = self.m.archive(self.xlsx, apply=True, select='unreviewed')
+        self.assertTrue(report['ok'])
+        self.assertEqual(report['select'], 'unreviewed')
+        self.assertEqual(report['moved'], 8)
+        self.assertEqual(self.companies('old_jobs'), self.scan_finds)
+        self.assertEqual(self.companies('jobs'), before.keys() - self.scan_finds)
+        counts = self.query('SELECT status, COUNT(*) AS count FROM jobs GROUP BY status')
+        self.assertEqual({row['status']: row['count'] for row in counts},
+                         {'Tracked': 3, 'Review': 2, 'Apply': 1, 'Skipped': 1, 'Applied': 3,
+                          'Interview': 1, 'Offer': 1, 'Rejected': 1})
+        self.assertEqual(self.revision(), revision + 1)
+
+        path = Path(report['backup'])
+        self.assertIn('-before-unreviewed-', path.name)
+        self.assertTrue(path.is_file())
+        backup = sqlite3.connect(path)
+        try:
+            self.assertEqual(backup.execute('SELECT COUNT(*) FROM jobs').fetchone()[0], 21)
+            self.assertEqual(backup.execute('SELECT COUNT(*) FROM old_jobs').fetchone()[0], 0)
+            self.assertEqual(int(backup.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0]),
+                             revision)
+        finally:
+            backup.close()
+
+        for company in self.scan_finds:
+            with self.subTest(company=company):
+                record, values = self.old_values(company)
+                self.assertEqual(record['old_status'], 'Tracked')
+                self.assertEqual(record['original_job_id'], before[company]['id'])
+                self.assertEqual([values[name] for name in HEAD], store.decode(before[company]['fields']))
+                self.assertEqual(values['Archive reason'], 'Found by scan, never reviewed')
+        _, dated = self.old_values('Scan Find 1')
+        self.assertEqual((dated['Age days'], dated['Age from']), (90, 'Posted on'))
+        _, undated = self.old_values('Scan Find 2')
+        self.assertEqual((undated['Age days'], undated['Age from']), (None, None))
+
+        wb = openpyxl.load_workbook(self.xlsx)
+        try:
+            header, *rows = wb['Old'].values
+            self.assertEqual({row[header.index('Company')] for row in rows}, self.scan_finds)
+            self.assertEqual({row[header.index('Archive reason')] for row in rows},
+                             {'Found by scan, never reviewed'})
+        finally:
+            wb.close()
+
+        again = self.m.archive(self.xlsx, apply=True, select='unreviewed')
+        self.assertTrue(again['ok'])
+        self.assertEqual(again['moved'], 0)
+        self.assertIsNone(again['backup'])
+        self.assertEqual(self.revision(), revision + 1)
+        self.assertEqual(self.companies('old_jobs'), self.scan_finds)
+        self.assertEqual(list(path.parent.glob('*before-unreviewed*')), [path])
+
+    def test_age_mode_keeps_its_existing_selection(self):
+        report = self.m.archive(self.xlsx, apply=True)
+        self.assertTrue(report['ok'])
+        self.assertEqual(report['select'], 'age')
+        self.assertEqual(report['moved'], 4)
+        self.assertEqual(self.companies('old_jobs'), {'Scan Find 1', 'Approved Old', 'Moved Back', 'Review Old'})
+        self.assertEqual(report['kept_by_stage'], {'Rejected': 1})
+        self.assertIn('-before-archive-', Path(report['backup']).name)
+        _, values = self.old_values('Scan Find 1')
+        self.assertEqual(values['Archive reason'], 'Old posting')
+
+    def test_cli_unreviewed_defaults_to_dry_run(self):
+        before = digest(self.db)
+        result = subprocess.run([sys.executable, '-I', str(HERE / 'archive_old.py'), '--workbook',
+                                 str(self.xlsx), '--unreviewed'], capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report['select'], 'unreviewed')
+        self.assertEqual(report['moved'], 8)
+        self.assertEqual(digest(self.db), before)
 
 
 class History(Base):

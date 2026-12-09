@@ -1,4 +1,4 @@
-"""Preview or move jobs older than the archive limit into Old."""
+"""Preview or move old postings or unreviewed scan finds into Old."""
 import argparse
 from datetime import date, datetime
 import importlib.util
@@ -11,14 +11,16 @@ _spec = importlib.util.spec_from_file_location('archive_store', Path(__file__).w
 store = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(store)
 freshness = store.freshness
-ARCHIVE_COLUMNS = ('From sheet', 'Archived on', 'Age days', 'Age from')
+ARCHIVE_COLUMNS = ('From sheet', 'Archived on', 'Age days', 'Age from', 'Archive reason')
+ARCHIVE_REASONS = {'age': 'Old posting', 'unreviewed': 'Found by scan, never reviewed'}
 
 
-def database_backup(db, xlsx):
+def database_backup(db, xlsx, *, select='age'):
     folder = xlsx.parent / 'logs'
     folder.mkdir(exist_ok=True)
     stamp = datetime.now().strftime('%Y%m%d-%H%M%S-%f')
-    target = folder / f'{xlsx.stem}-before-archive-{stamp}.sqlite3'
+    label = 'unreviewed' if select == 'unreviewed' else 'archive'
+    target = folder / f'{xlsx.stem}-before-{label}-{stamp}.sqlite3'
     backup = sqlite3.connect(target)
     try:
         db.backup(backup)
@@ -27,19 +29,33 @@ def database_backup(db, xlsx):
     return str(target)
 
 
-def move(db, preview=False, *, prefs=None):
+def move(db, preview=False, *, prefs=None, select='age'):
+    if select not in ARCHIVE_REASONS:
+        raise ValueError(f'Unknown archive selection: {select}')
     prefs = prefs or freshness.preferences.resolve()
     report = {'ok': True, 'moved': 0, 'by_stage': {}, 'kept_by_stage': {},
-              'jobs': [], 'backup': None}
+              'jobs': [], 'backup': None, 'select': select}
     today = date.today()
+    reviewed = set()
+    if select == 'unreviewed':
+        reviewed.update(row[0] for row in db.execute('SELECT job_id FROM moves'))
+        # Trackers from before posting links have no approvals recorded there.
+        if store.migrations.columns(db, 'postings'):
+            reviewed.update(row[0] for row in db.execute(
+                "SELECT job_id FROM postings WHERE source='owner_review'"))
     candidates = []
     for record in db.execute('SELECT * FROM jobs ORDER BY id').fetchall():
-        age = freshness.age_days(record['posted_on'], record['first_seen'], today, prefs=prefs,
+        posted_on = record['posted_on'] if 'posted_on' in record.keys() else None
+        age = freshness.age_days(posted_on, record['first_seen'], today, prefs=prefs,
                                  date_source=record['date_source'])
-        if age is None or age <= prefs.tracker['archive_after_days']:
-            continue
         stage = record['status']
-        if stage not in freshness.ARCHIVE_STAGES:
+        if select == 'age':
+            if age is None or age <= prefs.tracker['archive_after_days']:
+                continue
+            eligible = stage in freshness.ARCHIVE_STAGES
+        else:
+            eligible = stage == store.stages.NEW_ROW and record['id'] not in reviewed
+        if not eligible:
             counts = report['kept_by_stage']
             counts[stage] = counts.get(stage, 0) + 1
             continue
@@ -76,13 +92,15 @@ def move(db, preview=False, *, prefs=None):
     document_table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='documents'").fetchone()
     for record, age in candidates:
         values = dict(zip(headers[record['sheet']], store.decode(record['fields'])))
-        posted = freshness.sheet_date(record['posted_on'])
-        basis = freshness.age_date(record['posted_on'], record['first_seen'], prefs=prefs,
-                                   date_source=record['date_source'])
-        age_from = 'Posted on' if posted and posted == basis and not (
-            prefs.posting_date_first and record['date_source'] == 'first_seen') else 'First seen'
+        age_from = None
+        if age is not None:
+            posted = freshness.sheet_date(record['posted_on'])
+            basis = freshness.age_date(record['posted_on'], record['first_seen'], prefs=prefs,
+                                       date_source=record['date_source'])
+            age_from = 'Posted on' if posted and posted == basis and not (
+                prefs.posting_date_first and record['date_source'] == 'first_seen') else 'First seen'
         values.update({'From sheet': record['sheet'], 'Archived on': today.isoformat(),
-                       'Age days': age, 'Age from': age_from})
+                       'Age days': age, 'Age from': age_from, 'Archive reason': ARCHIVE_REASONS[select]})
         archived = dict(record)
         archived.pop('id')
         archived.update(sheet='Old', row=next_row, old_status=record['status'],
@@ -104,13 +122,13 @@ def move(db, preview=False, *, prefs=None):
     return report
 
 
-def archive(xlsx, apply=False):
+def archive(xlsx, apply=False, select='age'):
     xlsx = Path(xlsx)
     prefs = freshness.preferences.resolve(root=freshness.data_root())
     target = store.db_path(xlsx)
     if not target.is_file():
         return {'ok': False, 'moved': 0, 'by_stage': {}, 'kept_by_stage': {},
-                'jobs': [], 'backup': None,
+                'jobs': [], 'backup': None, 'select': select,
                 'message': 'The tracker database does not exist. Migrate the workbook first.'}
     # Store schema upgrades must never precede the backup or touch a dry run.
     db = sqlite3.connect(target.resolve().as_uri() + ('?mode=rw' if apply else '?mode=ro'), uri=True)
@@ -119,10 +137,10 @@ def archive(xlsx, apply=False):
         if apply:
             # Decide without writes before creating a backup or changing the schema.
             db.row_factory = sqlite3.Row
-            report = move(db, preview=True, prefs=prefs)
+            report = move(db, preview=True, prefs=prefs, select=select)
             if not report['moved']:
                 return report
-        backup = database_backup(db, xlsx) if apply else None
+        backup = database_backup(db, xlsx, select=select) if apply else None
         if not apply:
             memory = sqlite3.connect(':memory:')
             db.backup(memory)
@@ -134,7 +152,7 @@ def archive(xlsx, apply=False):
             working.execute('BEGIN IMMEDIATE' if apply else 'BEGIN')
             if not apply:
                 store.migrations.baseline(working)
-            report = move(working, prefs=prefs)
+            report = move(working, prefs=prefs, select=select)
         report['backup'] = backup
     finally:
         if memory is not None:
@@ -151,8 +169,9 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--dry-run', action='store_true')
     mode.add_argument('--apply', action='store_true')
+    parser.add_argument('--unreviewed', action='store_true', help='select unreviewed scan finds')
     args = parser.parse_args()
-    report = archive(args.workbook, apply=args.apply)
+    report = archive(args.workbook, apply=args.apply, select='unreviewed' if args.unreviewed else 'age')
     print(json.dumps(report, indent=2))
     return 0 if report['ok'] else 1
 
