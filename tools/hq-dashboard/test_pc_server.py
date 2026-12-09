@@ -2012,6 +2012,58 @@ try {
     def test_rounds_browser(self):
         self.skipTest('Rounds need the database; the browser check runs in IntegrationSQLite.')
 
+    # CHQ-47: weekly applications target.
+    def weekly_root(self):
+        root = mock.patch.object(hq, 'ROOT', self.state)
+        root.start()
+        self.addCleanup(root.stop)
+
+    def test_weekly_target_api(self):
+        self.weekly_root()
+        self.assertEqual(self.request('POST', '/api/settings/weekly-target', {'target': 7})[0], 401)
+        self.login()
+        self.assertEqual(self.data()['weekly_target'], 5)
+        status, _, body = self.request('POST', '/api/settings/weekly-target', {'target': 7})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body), {'target': 7})
+        self.assertEqual(self.data()['weekly_target'], 7)
+        saved = json.loads((self.state / 'settings.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['tracker']['weekly_applications_target'], 7)
+        for bad in (0, 51, '6', 2.5, True, None):
+            status, _, body = self.request('POST', '/api/settings/weekly-target', {'target': bad})
+            self.assertEqual(status, 400, repr(bad))
+            self.assertIn('1 and 50', json.loads(body)['error'])
+        self.assertEqual(self.request('POST', '/api/settings/weekly-target', {'target': 6}, origin='http://evil.example')[0], 403)
+        self.assertEqual(self.data()['weekly_target'], 7)
+        status, _, page = self.request('GET', '/api/settings/weekly-target')
+        self.assertEqual((status, json.loads(page)), (200, {'target': 7}))
+        status, _, page = self.request('GET', '/settings')
+        self.assertEqual(status, 200)
+        self.assertIn(b'Weekly applications target', page)
+
+    def test_weekly_target_browser(self):
+        from playwright.sync_api import sync_playwright, expect
+        self.weekly_root()
+        self.serve_tls()
+        with sync_playwright() as p:
+            browser = p.webkit.launch()
+            context = browser.new_context(viewport={'width': 1280, 'height': 900}, ignore_https_errors=True)
+            page = context.new_page()
+            self.browser_login(page)
+            expect(page.locator('#sync')).to_contain_text('1 jobs', timeout=10000)
+            page.click('.seg [data-v="overview"]')
+            tile = page.locator('#weekly-target')
+            expect(tile).to_contain_text('Applied this week')
+            expect(tile).to_contain_text('0 / 5')
+            page.goto(self.app.origin + '/settings')
+            page.fill('#weekly-target-input', '2')
+            page.click('#weekly-target-form [type=submit]')
+            expect(page.locator('#weekly-status')).to_contain_text('saved')
+            page.goto(self.app.origin)
+            page.click('.seg [data-v="overview"]')
+            expect(page.locator('#weekly-target')).to_contain_text('0 / 2')
+            browser.close()
+
 
 class TrackerLauncherDocs(unittest.TestCase):
     def test_plain_launcher_documents_fit_and_star_limitations(self):
