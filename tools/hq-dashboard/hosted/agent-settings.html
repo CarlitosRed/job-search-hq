@@ -23,6 +23,15 @@
  <noscript>Enable JavaScript to manage search agent settings.</noscript>
  <p id="status" role="status"></p>
  <section>
+  <h2>Weekly applications target</h2>
+  <form id="weekly-target-form">
+   <label for="weekly-target-input">Applications to send each week (Monday to Sunday)</label>
+   <input id="weekly-target-input" type="number" min="1" max="50" step="1" required>
+   <button type="submit">Save target</button>
+   <p id="weekly-status" role="status"></p>
+  </form>
+ </section>
+ <section>
   <h2>AI provider</h2>
   <form id="provider-form">
    <label for="provider">Provider for agent search and scheduled judging</label>
@@ -63,6 +72,36 @@
 </main>
 <script>
 const get=id=>document.getElementById(id);
+const weeklyForm=get('weekly-target-form'),weeklyInput=get('weekly-target-input'),weeklyStatus=get('weekly-status');
+let weeklyEdited=false;
+
+async function weeklyRequest(options){
+ const response=await fetch('/api/settings/weekly-target',options);
+ const data=await response.json();
+ if(!response.ok)throw Error(data.error || 'Weekly target is unavailable.');
+ return data;
+}
+
+weeklyInput.oninput=()=>{weeklyEdited=true};
+weeklyRequest().then(data=>{
+ if(!weeklyEdited)weeklyInput.value=data.target;
+}).catch(error=>{
+ if(!weeklyEdited)weeklyStatus.textContent=error.message;
+});
+weeklyForm.onsubmit=async event=>{
+ event.preventDefault();
+ weeklyEdited=true;
+ const button=weeklyForm.querySelector('button[type=submit]');
+ button.disabled=true;
+ weeklyStatus.textContent='';
+ try{
+  await weeklyRequest({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target:Number(weeklyInput.value)})});
+  weeklyStatus.textContent='Weekly target saved.';
+ }catch(error){
+  weeklyStatus.textContent=error.message;
+ }finally{button.disabled=false}
+};
+
 const base='/api/agent-settings';
 let saved, modelRequest=0, busy=false, signInTab;
 

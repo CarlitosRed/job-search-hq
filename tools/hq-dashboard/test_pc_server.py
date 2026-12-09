@@ -2017,6 +2017,14 @@ try {
         root = mock.patch.object(hq, 'ROOT', self.state)
         root.start()
         self.addCleanup(root.stop)
+        # /api/data reads settings from the data root, which is ROOT in production.
+        data = mock.patch.dict(os.environ, {'JOB_SEARCH_HQ_DATA': str(self.state)})
+        data.start()
+        self.addCleanup(data.stop)
+        # The page fixture copies Python files only; /settings serves the tracked settings page.
+        hosted = hq.HERE / 'hosted'
+        hosted.mkdir(exist_ok=True)
+        shutil.copyfile(HERE / 'hosted' / 'agent-settings.html', hosted / 'agent-settings.html')
 
     def test_weekly_target_api(self):
         self.weekly_root()
