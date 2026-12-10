@@ -85,12 +85,19 @@ class OverviewListFilters(base.IntegrationSQLite):
     def open_page(self, p, viewport=None, device=None):
         from playwright.sync_api import expect
         browser = p.webkit.launch()
-        self.addCleanup(browser.close)
+
+        def close():
+            try:
+                browser.close()
+            except Exception:
+                pass  # Playwright may already be stopping.
+        self.addCleanup(close)
         options = dict(p.devices[device]) if device else {'viewport': viewport or {'width': 1440, 'height': 900}}
         context = browser.new_context(**options, ignore_https_errors=True)
         page = context.new_page()
         errors = []
-        page.on('pageerror', lambda e: errors.append(str(e)))
+        # WebKit reports a poll cancelled by page.reload() as 'access control checks'; that is not a page bug.
+        page.on('pageerror', lambda e: None if 'due to access control checks' in str(e) else errors.append(str(e)))
         self.browser_login(page)
         expect(page.locator('#sync')).to_contain_text(f'{len(JOBS)} jobs', timeout=10000)
         self.addCleanup(lambda: self.assertEqual(errors, [], 'page errors'))
@@ -329,13 +336,13 @@ class OverviewListFilters(base.IntegrationSQLite):
                 expect(more.get_by_role('heading', name=heading, exact=True)).to_be_visible()
             expect(more.get_by_role('heading', name='Stage', exact=True)).to_have_count(0)
             for mode, count in (('Remote', 1), ('Hybrid', 1), ('On-site', 1)):
-                expect(more.locator('label', has_text=mode).locator('.n')).to_have_text(str(count))
+                expect(more.locator('label:has([data-f="modes"])', has_text=mode).locator('.n')).to_have_text(str(count))
             expect(more.get_by_label('Needs attention')).to_be_visible()
             more.get_by_role('searchbox', name='Search companies').fill('gam')
             expect(more.locator('[data-f="companies"]')).to_have_count(1)
             more.get_by_role('searchbox', name='Search companies').fill('')
-            expect(more.locator('label', has_text='No source listed').locator('.n')).to_have_text('1')
-            more.get_by_label('Hybrid').check()
+            expect(more.locator('label:has([data-f="sources"])', has_text='No source listed').locator('.n')).to_have_text('1')
+            more.get_by_label('Hybrid', exact=True).check()
             self.expect_rows(page, ['Beta Hybrid Co'])
             expect(page.locator('.fchips .fchip')).to_have_text([re.compile('Work mode: Hybrid')])
             page.keyboard.press('Escape')
@@ -346,7 +353,7 @@ class OverviewListFilters(base.IntegrationSQLite):
             more = self.panel(page, 'More')
             expect(more.get_by_role('heading', name='Stage', exact=True)).to_be_visible()
             expect(more.locator('[data-f="stages"]')).to_have_count(8)
-            more.get_by_label('Skipped').check()
+            more.get_by_label('Skipped', exact=True).check()
             self.expect_rows(page, ['Eta Skipped Co'])
             page.mouse.click(1430, 890)  # A click outside closes the panel.
             expect(more).to_be_hidden()

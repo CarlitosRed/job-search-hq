@@ -2412,6 +2412,7 @@ class IntegrationSQLite(Integration):
                 page.goto(self.app.origin + '/login')
                 page.locator('#password').fill(self.password)
                 page.get_by_role('button', name='Sign in').click()
+                expect(page.locator('#sync')).to_contain_text('jobs', timeout=10000)  # CHQ-67: wait for Overview to load
                 page.locator('.seg [data-v="list"]').click()
                 roles = page.locator('.lcard .ro')
                 unstarred = ['Example Newer', 'Example Older', 'Example Engineer', 'Example Pending']
@@ -2451,6 +2452,8 @@ class IntegrationSQLite(Integration):
                 page.locator('.seg [data-v="list"]').click()
                 expect(roles).to_have_text(unstarred)
                 page.reload()
+                expect(page.locator('#sync')).to_contain_text('jobs', timeout=10000)
+                page.locator('.seg [data-v="list"]').click()  # CHQ-67: a reload opens on Overview
                 expect(roles).to_have_text(unstarred)
                 expect(page.locator('.ring, .bcard-fit-badge, .gd-match-card')).to_have_count(0)
                 self.assertFalse(next(job['starred'] for job in self.app.data()['jobs'] if job['Role'] == 'Example Engineer'))
@@ -3128,7 +3131,7 @@ class IntegrationSQLite(Integration):
                     return page.get_by_role('dialog', name='Filters')
                 panel = open_filter('posting', 'Posting')
                 for label, n in (('Open', 4), ('Closed', 2), ('Not checked', 2)):
-                    expect(panel.locator('label', has_text=label).locator('.n')).to_have_text(str(n))
+                    expect(panel.locator('label:has([data-f="posting"])', has_text=label).locator('.n')).to_have_text(str(n))
                 panel.get_by_label('Closed', exact=True).check()
                 panel.get_by_role('button', name='Show 2 jobs').click()
                 for company in ('Closed Review Co', 'Applied Closed Co'):
