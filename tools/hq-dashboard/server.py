@@ -714,9 +714,13 @@ def handler(app):
                         if isinstance(content, str) and (warning := app.cv_page_warning(content)):
                             fit['cv_page_warning'] = warning
                             fit['cv_draft_hash'] = app.cv_draft_hash(content)
+                    try:
+                        applied = sorted(app.applied_job_ids(app.data()['jobs']))
+                    except Exception:
+                        applied = []
                     return self.send(200, {'rubric_version':app.rubric_version,'tasks':app.ai.list_tasks(),
                                           'postings':postings,'evidence_titles':evidence_titles(),
-                                          'applied_jobs':sorted(app.applied_job_ids(app.data()['jobs']))})
+                                          'applied_jobs':applied})
                 if self.path == '/api/search/state':
                     return self.send(200, app.search.state())
                 if self.path == '/api/cvs':

@@ -1,6 +1,6 @@
 /* CHQ-53 */
 const DocFeatures={
- reviseBox(which,record,{off}={}){
+ reviseBox(which,record,{off,draft}={}){
   const fit=record?.fit;
   const field={cv:'cv_markdown',letter:'cover_letter_markdown'};
   if((which!=='cv'&&which!=='letter')||!fit?.[field[which]])return '';
@@ -8,7 +8,7 @@ const DocFeatures={
   const count=history?.length||0;
   const latest=count?`<p class="mut">Revised ${count} ${count===1?'time':'times'} · last: "${esc(history[count-1].feedback)}"</p>`:'';
   return `<div class="doc-revise"><label class="f" for="rv-fix-${which}">What should change?</label>
-   <textarea class="inp" id="rv-fix-${which}" rows="2" maxlength="1000" placeholder="e.g. Lead with the support work and keep the summary shorter"></textarea>
+   <textarea class="inp" id="rv-fix-${which}" rows="2" maxlength="1000" placeholder="e.g. Lead with the support work and keep the summary shorter">${esc(draft??'')}</textarea>
    <div class="acts"><button class="btn ghost" type="button" data-rv-revise="${which}"${off?' disabled':''}>Revise</button></div>
    <p class="mut">Changes wording, order and length only. Facts still come from your evidence, and the truth check runs again.</p>${latest}</div>`;
  },
@@ -34,15 +34,19 @@ const DocFeatures={
 
 if(typeof renderResult==='function'){
  let DF_APPLIED=new Set();
+ const DF_DRAFTS=new Map(),dfKey=(id,doc)=>id+'|'+doc;
  const baseDocBlock=docBlock;
  docBlock=function(title,which,text,extra='',record){
-  const revise=DocFeatures.reviseBox(which==='cl'?'letter':which,record||CUR,{off:!!OP});
+  const doc=which==='cl'?'letter':which,rec=record||CUR;
+  const revise=DocFeatures.reviseBox(doc,rec,{off:!!OP,draft:DF_DRAFTS.get(dfKey(rec?._id,doc))});
   return baseDocBlock(title,which,text,extra+revise,record);
  };
 
  const baseRenderResult=renderResult;
  renderResult=function(record){
+  const active=document.activeElement,typing=active&&/^rv-fix-/.test(active.id)?[active.id,active.selectionStart,active.selectionEnd]:null;
   baseRenderResult(record);
+  if(typing){const box=document.getElementById(typing[0]);if(box){box.focus();box.setSelectionRange(typing[1],typing[2])}}
   const article=$('#result article.result');
   if(!article)return;
   const stories=DocFeatures.storiesSection(record,{applied:DF_APPLIED,off:!!OP});
@@ -62,6 +66,11 @@ if(typeof renderResult==='function'){
   return state;
  };
 
+ $('#result').addEventListener('input',event=>{
+  const doc=/^rv-fix-(cv|letter)$/.exec(event.target.id||'')?.[1];
+  if(doc&&CUR)DF_DRAFTS.set(dfKey(CUR._id,doc),event.target.value);
+ });
+
  $('#result').addEventListener('click',async event=>{
   const button=event.target.closest('[data-rv-revise], [data-rv-stories]');
   if(!button||button.disabled||OP||!CUR)return;
@@ -73,7 +82,7 @@ if(typeof renderResult==='function'){
    Object.assign(payload,{doc,feedback});
   }
   startOp(payload.kind,payload.postingId,null);
-  try{await pcSubmit(payload)}
+  try{await pcSubmit(payload);if(doc)DF_DRAFTS.delete(dfKey(payload.postingId,doc))}
   catch(error){toast(error.message,true)}
   finally{
    if(OP)endOp();

@@ -782,6 +782,7 @@ class Tasks:
         self.thread=None
         self.paused_until=0.0
         self.running=set()
+        self.workers=[]
         with self.connect() as db,db:
             db.execute('BEGIN IMMEDIATE')
             db.execute('CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,kind TEXT,payload TEXT,status TEXT,message TEXT,result TEXT,created TEXT,started TEXT,finished TEXT)')
@@ -1224,6 +1225,7 @@ class Tasks:
                                             name='hq-career-task',daemon=True)
                     with self.lock:
                         self.running.add(key)
+                        self.workers=[thread for thread in self.workers if thread.is_alive()]+[worker]
                     try:
                         worker.start()
                     except Exception as error:
@@ -1235,6 +1237,12 @@ class Tasks:
         self.thread.start()
 
     def stop(self):
+        # Running tasks finish (10 s budget in all) so their results and files are not left half written.
+        deadline=time.monotonic()+10
         self.stop_event.set()
         if self.thread:
             self.thread.join(timeout=2)
+        with self.lock:
+            workers=list(self.workers)
+        for worker in workers:
+            worker.join(timeout=max(0,deadline-time.monotonic()))

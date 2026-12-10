@@ -27,7 +27,7 @@ class UsageLimitError(RuntimeError):
 
 
 def _raise_usage_limit(provider, *details):
-    if re.search(r'usage limit|rate limit|quota|\b429\b', '\n'.join(details), re.I):
+    if re.search(r'usage limit|rate limit|too many requests|quota exceeded', '\n'.join(details), re.I):
         raise UsageLimitError(f'{provider} reached its usage limit. HQ will try again later.')
 
 
