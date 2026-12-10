@@ -23,6 +23,8 @@ assert.equal(DF.reviseBox('cv',{_id:'p1',fit:{}},{}),'');
 // Typed feedback survives a redraw: the caller passes it back in, escaped.
 assert.match(DF.reviseBox('cv',cvRecord,{draft:'Shorter <b>'}),/<textarea[^>]*>Shorter &lt;b&gt;<\/textarea>/);
 assert.match(DF.reviseBox('cv',cvRecord,{}),/<textarea[^>]*><\/textarea>/);
+// HTML drops one newline right after <textarea>: a draft that starts with a blank line keeps it.
+assert.match(DF.reviseBox('cv',cvRecord,{draft:'\nSecond line'}),/<textarea[^>]*>\n\nSecond line<\/textarea>/);
 assert.equal(DF.reviseBox('report',cvRecord,{}),'');
 
 // Stories: the button only for a linked applied job, stories listed with STAR parts and evidence names, not codes.
