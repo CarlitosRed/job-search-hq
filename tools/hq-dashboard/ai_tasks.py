@@ -51,8 +51,9 @@ NO_PAY_OR_CONTRACT = re.compile(
     r'\b(?:salar(?:y|ies)|compensation|pay|wages?|(?:hourly|daily|day|billing) rates?|my rates?|rates? for (?:this|the) role|'
     r'contracts?|contractors?|freelanc\w*)\b'
     # A time unit counts only after money: a currency symbol or code, or a k amount ("1,000 requests per hour" is fine).
-    r'|(?:[$€£]\s?\d[\d,.]*|\b(?:usd|eur|gbp|cad|aud|mxn|brl|cop|crc)\s?\d[\d,.]*|\b\d[\d,.]*\s?k\b)\s*(?:k\b)?'
-    r'\s*(?:/|per|an?)\s*(?:hour|hr|day|week|month|year|annum)\b', re.I)
+    r'|(?:[$€£]\s?\d[\d,.]*(?:\s?k\b)?|\b(?:usd|eur|gbp|cad|aud|mxn|brl|cop|crc)\s?\d[\d,.]*(?:\s?k\b)?'
+    r'|\b\d[\d,.]*(?:\s?k)?\s?(?:usd|eur|gbp|cad|aud|mxn|brl|cop|crc)\b|\b\d[\d,.]*\s?k\b)'
+    r'\s*(?:(?:/|per|an?)\s*(?:hour|hr|day|week|month|year|annum)\b|(?:hourly|daily|weekly|monthly|yearly|annually)\b)', re.I)
 FORM_EMPLOYMENT_TERMS = re.compile(
     r'\b(?:salar(?:y|ies)|compensation|pay|wages?|(?:hourly|daily|day|expected|desired|billing) rates?|'
     r'contract (?:type|preferences?)|type of contract|independent contractor|freelance work)\b', re.I)
@@ -770,15 +771,23 @@ def posting_judgement(judge, text, bank):
     return {'score': score, 'action': action, 'reasons': reasons}
 
 
+def draftable(question):
+    """Only open questions are drafted. A yes/no answer is nearly always about the applicant's own
+    circumstances (where they live, contracts, past employers), which evidence cannot settle."""
+    options = {str(option).strip().casefold() for option in question.get('options') or ()}
+    yes_no = question['type'] == 'yes_no' or (question['type'] == 'choice' and options and options <= {'yes', 'no'})
+    return question['group'] == 'question' and not yes_no
+
+
 def form_answer_fields(form, out, bank):
-    sent_ids = {q['id'] for q in form['questions'] if q['group'] == 'question'}
+    sent_ids = {q['id'] for q in form['questions'] if draftable(q)}
     answers = out.get('answers')
     if not isinstance(answers, list):
         raise ValueError('Invalid form answers.')
     drafts = {a['id']: a for a in answers if isinstance(a, dict) and isinstance(a.get('id'), str) and a['id'] in sent_ids}
     questions = []
     for question in form['questions']:
-        draft = drafts.get(question['id'], {}) if question['group'] == 'question' else {}
+        draft = drafts.get(question['id'], {}) if question['id'] in sent_ids else {}
         answer = draft.get('answer')
         answer = answer if isinstance(answer, str) else ''
         evidence = eligible_ids(draft.get('evidence'), bank)
@@ -1049,7 +1058,7 @@ class Tasks:
                     if not form or not form.get('questions'):
                         raise ValueError('Paste the questions from the application form and try again.')
                     questions = [{field: q[field] for field in ('id', 'label', 'type', 'options')}
-                                 for q in form['questions'] if q['group'] == 'question']
+                                 for q in form['questions'] if draftable(q)]
                 if kind == 'answers' and not questions:
                     bank = {'entries': {}}
                 else:

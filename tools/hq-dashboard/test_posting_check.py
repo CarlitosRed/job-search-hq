@@ -121,6 +121,19 @@ class PostingCheck(unittest.TestCase):
         result = check.check_posting(link='https://careers.example.org/1', company='Mail', text='Mail is hiring. Write to hiring@megamail.com.')
         self.assertIn('contact', areas(result))
 
+    def test_messaging_app_links(self):
+        for extra in ('Apply here: https://wa.me/15550102020', 'Message our recruiter at https://t.me/northwindrecruiting'):
+            with self.subTest(extra=extra):
+                self.assertIn('contact', areas(check.check_posting(**dict(CLEAN, text=CLEAN_TEXT + ' ' + extra)), 'risky'))
+
+    def test_job_board_domains_do_not_verify_an_email(self):
+        for host in ('www.indeed.com', 'www.linkedin.com'):
+            with self.subTest(host=host):
+                board = host.split('.', 1)[1]
+                result = check.check_posting(link=f'https://{host}/viewjob?jk=123', company='Example Robotics',
+                                             text=f'Example Robotics is hiring. To apply, send your CV to hiring@{board}.')
+                self.assertIn('contact', areas(result))
+
     def test_shared_job_platforms_and_lookalikes_do_not_verify_an_email(self):
         result = check.check_posting(link='https://northwind.wd1.myworkdayjobs.com/Careers/job/42', company='Northwind Labs',
                                      text='Northwind Labs is hiring. Write to hiring@someothercompany.myworkdayjobs.com.')

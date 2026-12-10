@@ -19,7 +19,10 @@ FREE_SITE_HOSTS = ('forms.gle', 'sites.google.com', 'wixsite.com', 'blogspot.com
 # Job platforms many employers share: a matching domain here proves nothing about who wrote an email.
 SHARED_JOB_HOSTS = ('myworkdayjobs.com', 'greenhouse.io', 'lever.co', 'ashbyhq.com', 'workable.com', 'smartrecruiters.com',
                     'icims.com', 'successfactors.com', 'successfactors.eu', 'oraclecloud.com', 'csod.com', 'bamboohr.com',
-                    'recruitee.com', 'teamtailor.com', 'jobvite.com', 'breezy.hr', 'personio.com', 'personio.de')
+                    'recruitee.com', 'teamtailor.com', 'jobvite.com', 'breezy.hr', 'personio.com', 'personio.de',
+                    'indeed.com', 'linkedin.com', 'glassdoor.com', 'ziprecruiter.com', 'monster.com', 'wellfound.com',
+                    'getonbrd.com', 'elempleo.com', 'computrabajo.com', 'remoteok.com', 'weworkremotely.com')
+MESSAGING_LINK_HOSTS = ('wa.me', 'api.whatsapp.com', 'chat.whatsapp.com', 't.me', 'telegram.me', 'signal.me', 'signal.group')
 FORM_BUILDERS_BY_PATH = {'docs.google.com': '/forms'}
 PERSONAL_EMAIL_DOMAINS = (
     'yahoo.com', 'ymail.com', 'outlook.com', 'live.com', 'msn.com', 'aol.com', 'me.com', 'mail.com',

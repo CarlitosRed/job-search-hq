@@ -30,6 +30,8 @@ FORM = {'provider': 'greenhouse', 'questions': [
     {'id': 'q5', 'label': 'VeteranStatus', 'type': 'choice', 'required': False, 'options': ['Decline'], 'group': 'eeo'},
     {'id': 'q6', 'label': 'Describe your experience with robot hardware.', 'type': 'long_text', 'required': False, 'options': [], 'group': 'question'},
     {'id': 'q7', 'label': 'Resume/CV', 'type': 'file', 'required': True, 'options': [], 'group': 'file'},
+    {'id': 'q8', 'label': 'Have you shipped an agent to production?', 'type': 'yes_no', 'required': True, 'options': ['Yes', 'No'], 'group': 'question'},
+    {'id': 'q9', 'label': 'Are you open to a 6-month engagement?', 'type': 'choice', 'required': True, 'options': ['Yes', 'No'], 'group': 'question'},
 ]}
 
 
@@ -57,6 +59,8 @@ class ApplyFaster(unittest.TestCase):
             {'id': 'q6', 'answer': 'I built robot arms.', 'evidence': []},
             {'id': 'q3', 'answer': 'someone@example.com', 'evidence': ['E-999']},
             {'id': 'zzz', 'answer': 'Not a question on the form.', 'evidence': ['E-999']},
+            {'id': 'q8', 'answer': 'Yes', 'evidence': ['E-999']},
+            {'id': 'q9', 'answer': 'Yes', 'evidence': ['E-999']},
         ], 'flags': []}
         self.outreach = {'subject': '', 'body': 'Hi [First name], I reviewed fictional agent output for a sample team. '
                          'Could I ask how your team tests agents, as a [Their role]? Thank you.',
@@ -148,7 +152,7 @@ class FormAnswers(ApplyFaster):
         self.assertEqual(self.calls[-1][1], 'answers')
         for sent in ('Why do you want to build agent systems here?', 'Which agent frameworks have you used?', 'robot hardware'):
             self.assertIn(sent, prompt)
-        for kept in ('salary', 'VeteranStatus', '"Email"', 'Resume/CV'):
+        for kept in ('salary', 'VeteranStatus', '"Email"', 'Resume/CV', 'shipped an agent', '6-month'):
             self.assertNotIn(kept, prompt)
         self.assertIn('E-999', prompt)
         self.assertIn('No tools, commands', prompt)
@@ -156,11 +160,11 @@ class FormAnswers(ApplyFaster):
         self.assertEqual(saved['provider'], 'greenhouse')
         self.assertTrue(saved['createdAt'])
         q = {item['id']: item for item in saved['questions']}
-        self.assertEqual(list(q), ['q1', 'q2', 'q3', 'q4', 'q5', 'q6', 'q7'])
+        self.assertEqual(list(q), ['q1', 'q2', 'q3', 'q4', 'q5', 'q6', 'q7', 'q8', 'q9'])
         self.assertEqual((q['q1']['status'], q['q1']['evidence']), ('drafted', ['E-999']))
         self.assertIn('fictional agent output', q['q1']['answer'])
         self.assertEqual((q['q2']['status'], q['q2']['answer']), ('drafted', 'Claude Agent SDK'))
-        for mine in ('q3', 'q4', 'q5', 'q6', 'q7'):
+        for mine in ('q3', 'q4', 'q5', 'q6', 'q7', 'q8', 'q9'):
             with self.subTest(question=mine):
                 self.assertEqual((q[mine]['status'], q[mine]['answer'], q[mine]['evidence']), ('yours', '', []))
         for item in saved['questions']:
@@ -272,6 +276,9 @@ class Outreach(ApplyFaster):
             'own rate': dict(body=self.outreach['body'] + ' My rate is $150 per hour.'),
             'money per time': dict(body=self.outreach['body'] + ' I am looking for 90k a year.'),
             'currency code': dict(body=self.outreach['body'] + ' I would need USD 150/hr.'),
+            'symbol hourly': dict(body=self.outreach['body'] + ' I would need $150 hourly.'),
+            'code after amount': dict(body=self.outreach['body'] + ' I would need 150 USD per hour.'),
+            'annually': dict(body=self.outreach['body'] + ' I would be looking for $120,000 annually.'),
             'too long': dict(body=self.outreach['body'] + ' More words here.' * 40),
             'ineligible evidence': dict(claims=[{'text': 'reviewed fictional agent output for a sample team', 'evidence': ['E-123']}], sources=['E-123']),
             'claim not in text': dict(claims=[{'text': 'led forty engineers', 'evidence': ['E-999']}]),

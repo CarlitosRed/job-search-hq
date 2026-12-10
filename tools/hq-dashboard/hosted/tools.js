@@ -363,7 +363,7 @@ function formAnswers(saved,canDraft,off,pasted,status){
  <button class="btn ghost" type="button" data-copy-answer="${esc(q.id)}">${IC.copy}Copy</button>
  <small class="mut">${esc(evidenceNames(q.evidence))}</small></div>`).join("")}
  ${yours.length?`<h4>Fill these yourself</h4><ul class="plain">${yours.map(q=>`<li>${label(q)}</li>`).join("")}</ul>`:""}
- <p class="mut">Pay and voluntary EEO questions are never answered here.</p>
+ <p class="mut">Pay, yes/no and voluntary EEO questions are never answered here.</p>
  <p class="mut">Copy each answer into the form yourself. HQ never submits.</p></section>`;
 }
 function outreachDrafts(saved,canDraft,off,status){

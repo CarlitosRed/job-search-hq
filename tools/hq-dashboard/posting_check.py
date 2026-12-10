@@ -6,7 +6,7 @@ import sys
 from urllib.parse import unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from source_capabilities import SHARED_JOB_HOSTS, FORM_BUILDERS_BY_PATH, FREE_SITE_HOSTS, PERSONAL_EMAIL_DOMAINS, SHORT_LINK_HOSTS
+from source_capabilities import MESSAGING_LINK_HOSTS, SHARED_JOB_HOSTS, FORM_BUILDERS_BY_PATH, FREE_SITE_HOSTS, PERSONAL_EMAIL_DOMAINS, SHORT_LINK_HOSTS
 
 
 def _company_key(value):
@@ -62,6 +62,7 @@ TRANSACTIONS = (
 # The app must be where you are sent (via/on/through it, or its number or handle), not a product you build.
 CHAT = re.compile(r'\b(?:via|on|through|over|using)\s+(?:(?:the|our|a)\s+)?(?:telegram|whatsapp|(?-i:Signal))\b'
                   r'|\b(?:telegram|whatsapp|(?-i:Signal))\s+(?:number|id|handle|account|group|interview)s?\b', re.I)
+URL_HOST = re.compile(r'(?:https?://|\bwww\.)([a-z0-9.-]+)', re.I)
 CONTACT = re.compile(r'\b(?:interview(?:s|ed|ing)?|contact|reach|message|chat|recruiters?|hiring manager|send|submit|share|'
                      r'apply|application|resume|résumé|cv|text|add)\b', re.I)
 PRIVATE_DETAILS = re.compile(
@@ -116,7 +117,10 @@ def check_posting(link='', company='', text=''):
     elif domains and any(not _employer_domain(domain, host, name) for domain in domains):
         # Free-mail providers not in the list (the public repo cannot name some of them) still land here.
         add('contact', 'check', "The contact email's domain could not be matched to the company or its posting link.")
-    if any(CHAT.search(line) and CONTACT.search(line) for line in re.split(r'[.!?\n]', text)):
+    # A chat-app link in a posting is itself the instruction; app names need a contact word in the same sentence.
+    links = [host.lower() for host in URL_HOST.findall(text)]
+    if (any(_host_matches(host, MESSAGING_LINK_HOSTS) for host in links)
+            or any(CHAT.search(line) and CONTACT.search(line) for line in re.split(r'[.!?\n]\s', text + ' '))):
         add('contact', 'risky', 'The posting directs you to a messaging app for contact or interviews.')
     if PRIVATE_DETAILS.search(text):
         add('contact', 'risky', 'The posting mentions sensitive banking or identity details.')

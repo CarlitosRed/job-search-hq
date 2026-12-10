@@ -183,12 +183,16 @@ class Classify(unittest.TestCase):
                 with self.subTest(label=label):
                     self.assertEqual(aq.classify(label, 'text'), group)
         self.assertEqual(aq.classify('Cover letter', 'file'), 'file')
+        for label in ('Are you open to a 6-month contract?', 'What employment type do you prefer?'):
+            with self.subTest(label=label):
+                self.assertEqual(aq.classify(label, 'choice'), 'pay')
 
     def test_past_work_and_location_wording(self):
         for label in ('Have you worked for Northwind Labs before?', 'Have you ever worked for our company?',
                       'Have you previously interviewed with us?', 'Where are you located?',
                       'Are you currently located in Portugal?', 'Are you a former employee?',
-                      'Have you ever been employed by Northwind Labs?', 'Where are you physically based?'):
+                      'Have you ever been employed by Northwind Labs?', 'Where are you physically based?',
+                      'Do you live in the United States?', 'Are you currently working for Example Robotics?', 'When can you start?'):
             with self.subTest(label=label):
                 self.assertEqual(aq.classify(label, 'text'), 'details')
         for label in ('Describe a defect you located in production.', 'Describe a project you previously led.',
