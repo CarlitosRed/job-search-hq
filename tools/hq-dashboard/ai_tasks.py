@@ -771,12 +771,21 @@ def posting_judgement(judge, text, bank):
     return {'score': score, 'action': action, 'reasons': reasons}
 
 
+ABSTAIN_OPTIONS = {'prefer not to answer', 'prefer not to say', 'decline to answer', "i don't wish to answer", 'n/a', 'not applicable'}
+YES_NO_SHAPE = re.compile(r'^\s*(?:are|is|do|does|did|have|has|had|will|would|can|could|were|was|should)\b', re.I)
+EMPLOYMENT_ARRANGEMENT = re.compile(r'\b(?:contract(?:or)?|full[- ]time|part[- ]time|freelance|temporary|permanent|internship)\b', re.I)
+
+
 def draftable(question):
     """Only open questions are drafted. A yes/no answer is nearly always about the applicant's own
     circumstances (where they live, contracts, past employers), which evidence cannot settle."""
     options = {str(option).strip().casefold() for option in question.get('options') or ()}
-    yes_no = question['type'] == 'yes_no' or (question['type'] == 'choice' and options and options <= {'yes', 'no'})
-    return question['group'] == 'question' and not yes_no
+    answers = options - ABSTAIN_OPTIONS
+    yes_no = (question['type'] == 'yes_no' or (question['type'] in ('choice', 'multi_choice') and answers and answers <= {'yes', 'no'})
+              # Pasted questions have no options: a question shaped for yes or no is treated the same way.
+              or YES_NO_SHAPE.match(question['label'] or ''))
+    arrangement = any(EMPLOYMENT_ARRANGEMENT.search(option) for option in options)
+    return question['group'] == 'question' and not yes_no and not arrangement
 
 
 def form_answer_fields(form, out, bank):

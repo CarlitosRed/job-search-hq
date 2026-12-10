@@ -186,6 +186,33 @@ class FormAnswers(ApplyFaster):
         q = {item['id']: item for item in self.tasks.posting(key)['fit']['form_answers']['questions']}
         self.assertEqual(q['q1']['status'], 'yours')
 
+    def test_personal_and_contract_questions_are_never_drafted(self):
+        key = self.analyze()
+        self.form['questions'] = [
+            {'id': 'a1', 'label': 'Do you hold a security clearance?', 'type': 'choice', 'required': True,
+             'options': ['Yes', 'No', 'Prefer not to answer'], 'group': 'question'},
+            {'id': 'a2', 'label': 'What kind of opportunity are you looking for?', 'type': 'choice', 'required': True,
+             'options': ['Full-time', 'Part-time', 'Contract'], 'group': 'question'},
+            {'id': 'a3', 'label': 'Describe an agent evaluation you designed.', 'type': 'long_text', 'required': True,
+             'options': [], 'group': 'question'},
+        ]
+        self.answers = {'answers': [{'id': i, 'answer': a, 'evidence': ['E-999']} for i, a in
+                                    (('a1', 'Yes'), ('a2', 'Contract'), ('a3', 'I reviewed fictional agent output for a sample team.'))], 'flags': []}
+        self.assertEqual(self.run_task({'kind': 'answers', 'postingId': key})['status'], 'done')
+        q = {item['id']: item['status'] for item in self.tasks.posting(key)['fit']['form_answers']['questions']}
+        self.assertEqual(q, {'a1': 'yours', 'a2': 'yours', 'a3': 'drafted'})
+        self.assertNotIn('security clearance', self.calls[-1][0])
+        self.assertNotIn('kind of opportunity', self.calls[-1][0])
+
+    def test_pasted_yes_no_and_current_employer_questions_are_yours(self):
+        key = self.analyze()
+        self.answers = {'answers': [{'id': 'p1', 'answer': 'Yes', 'evidence': ['E-999']},
+                                    {'id': 'p2', 'answer': 'Example Robotics', 'evidence': ['E-999']}], 'flags': []}
+        task = self.run_task({'kind': 'answers', 'postingId': key,
+                              'questions': 'Are you able to work weekends?\nWhat is your current employer?'})
+        self.assertEqual(task['status'], 'done', task['message'])
+        self.assertEqual([q['status'] for q in self.tasks.posting(key)['fit']['form_answers']['questions']], ['yours', 'yours'])
+
     def test_pasted_questions_replace_the_form_read(self):
         key = self.analyze()
         self.answers = {'answers': [{'id': 'p1', 'answer': 'I review fictional agent output for a sample team.', 'evidence': ['E-999']}], 'flags': []}
