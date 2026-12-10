@@ -184,6 +184,16 @@ class Classify(unittest.TestCase):
                     self.assertEqual(aq.classify(label, 'text'), group)
         self.assertEqual(aq.classify('Cover letter', 'file'), 'file')
 
+    def test_past_work_and_location_wording(self):
+        for label in ('Have you worked for Northwind Labs before?', 'Have you ever worked for our company?',
+                      'Have you previously interviewed with us?', 'Where are you located?',
+                      'Are you currently located in Portugal?', 'Are you a former employee?'):
+            with self.subTest(label=label):
+                self.assertEqual(aq.classify(label, 'text'), 'details')
+        for label in ('Describe a defect you located in production.', 'Describe a project you previously led.'):
+            with self.subTest(label=label):
+                self.assertEqual(aq.classify(label, 'long_text'), 'question')
+
 
 class FormSource(unittest.TestCase):
     def test_greenhouse(self):

@@ -17,6 +17,25 @@ def _host_matches(host, domains):
     return any(host == domain or host.endswith('.' + domain) for domain in domains)
 
 
+SECOND_LEVEL = {'co', 'com', 'org', 'net', 'ac', 'gov', 'edu', 'ne', 'or'}
+
+
+def _registrable(host):
+    """The owner part of a host: its last two labels, or three after a two-letter country code with co/com/org-style labels. A rough rule, no public-suffix list."""
+    labels = [label for label in host.lower().strip('.').split('.') if label]
+    keep = 3 if len(labels) >= 3 and len(labels[-1]) == 2 and labels[-2] in SECOND_LEVEL else 2
+    return '.'.join(labels[-keep:])
+
+
+def _employer_domain(domain, link_host, name):
+    """An email domain counts as the employer's only when it shares the link's owner domain,
+    or its own owner label is exactly the company name (a name inside another domain is not proof)."""
+    owner = _registrable(domain)
+    if link_host and not _is_ip(link_host) and owner == _registrable(link_host):
+        return True
+    return bool(name) and name != 'unknown' and _company_key(owner.split('.')[0]) == name
+
+
 def _is_ip(host):
     try:
         ipaddress.ip_address(host)
@@ -38,8 +57,11 @@ TRANSACTIONS = (
      'The posting mentions depositing or cashing a check.'),
     (r'\b(?:gift cards?|wire transfers?)\b', 'The posting mentions gift cards or wire transfers.'),
 )
-CHAT = re.compile(r'\b(?:telegram|whatsapp|signal)\b', re.I)
-CONTACT = re.compile(r'\b(?:interview(?:s|ed|ing)?|contact|reach (?:us|out|me)|message us|chat with|recruiters?|hiring manager)\b', re.I)
+# The app must be where you are sent (via/on/through it, or its number or handle), not a product you build.
+CHAT = re.compile(r'\b(?:via|on|through|over|using)\s+(?:telegram|whatsapp|(?-i:Signal))\b'
+                  r'|\b(?:telegram|whatsapp|(?-i:Signal))\s+(?:number|id|handle|account|chat|group|message|interview)s?\b', re.I)
+CONTACT = re.compile(r'\b(?:interview(?:s|ed|ing)?|contact|reach|message|chat|recruiters?|hiring manager|send|submit|share|'
+                     r'apply|application|resume|résumé|cv|text|add)\b', re.I)
 PRIVATE_DETAILS = re.compile(
     r'\b(?:bank account (?:details|information|number)|social security number|ssn|passport cop(?:y|ies)|cop(?:y|ies) of your passport)\b', re.I)
 
@@ -89,9 +111,9 @@ def check_posting(link='', company='', text=''):
     domains = [domain.lower() for domain in EMAIL.findall(text)]
     if any(_host_matches(domain, PERSONAL_EMAIL_DOMAINS) for domain in domains):
         add('contact', 'risky', 'The posting uses a personal email address for contact.')
-    elif name and name != 'unknown' and any(name not in _company_key(domain) for domain in domains):
+    elif domains and any(not _employer_domain(domain, host, name) for domain in domains):
         # Free-mail providers not in the list (the public repo cannot name some of them) still land here.
-        add('contact', 'check', "The contact email is not on the company's own domain.")
+        add('contact', 'check', "The contact email's domain could not be matched to the company or its posting link.")
     if any(CHAT.search(line) and CONTACT.search(line) for line in re.split(r'[.!?\n]', text)):
         add('contact', 'risky', 'The posting directs you to a messaging app for contact or interviews.')
     if PRIVATE_DETAILS.search(text):

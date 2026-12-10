@@ -47,7 +47,10 @@ OUTREACH_PURPOSE = {
     'followup': 'Write a short follow-up after applying. Include a subject. Use the application date placeholder instead of guessing a date.',
 }
 OUTREACH_PLACEHOLDERS = ('[First name]', '[Their role]', '[Date you applied]')
-NO_PAY_OR_CONTRACT = re.compile(r'\b(?:salar(?:y|ies)|compensation|pay|wages?|(?:hourly|daily|day|billing) rates?|contracts?|contractors?|freelanc\w*)\b', re.I)
+NO_PAY_OR_CONTRACT = re.compile(
+    r'\b(?:salar(?:y|ies)|compensation|pay|wages?|(?:hourly|daily|day|billing) rates?|my rates?|rates? for (?:this|the) role|'
+    r'contracts?|contractors?|freelanc\w*|per (?:hour|annum)|hourly)\b'
+    r'|(?:[$€£]\s?\d[\d,.]*|\b\d[\d,.]*\s?k\b)\s*(?:k\b)?\s*(?:/|per|an?)\s*(?:hour|hr|day|week|month|year)\b', re.I)
 FORM_EMPLOYMENT_TERMS = re.compile(
     r'\b(?:salar(?:y|ies)|compensation|pay|wages?|(?:hourly|daily|day|expected|desired|billing) rates?|'
     r'contract (?:type|preferences?)|type of contract|independent contractor|freelance work)\b', re.I)

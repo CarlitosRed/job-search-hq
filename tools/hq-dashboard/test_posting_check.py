@@ -112,6 +112,26 @@ class PostingCheck(unittest.TestCase):
                 text = CLEAN_TEXT + f' Interviews are held on {app}; add our recruiter.'
                 self.assertIn('contact', areas(check.check_posting(**dict(CLEAN, text=text)), 'risky'))
 
+    def test_email_domain_needs_the_company_as_its_own_name(self):
+        for email in ('hiring@examplerobotics-careers.example.net', 'jobs@examplerobotics.careers-portal.example'):
+            with self.subTest(email=email):
+                result = check.check_posting(link='https://careers.example.org/1', company='Example Robotics',
+                                             text=CLEAN_TEXT + f' Write to {email}.')
+                self.assertIn(('contact', 'check'), [(f['area'], f['level']) for f in result['flags']])
+        result = check.check_posting(link='https://careers.example.org/1', company='Mail', text='Mail is hiring. Write to hiring@megamail.com.')
+        self.assertIn('contact', areas(result))
+
+    def test_email_on_the_link_domain_is_fine(self):
+        result = check.check_posting(link='https://careers.northwind.example/jobs/1', company='Northwind Labs',
+                                     text='Northwind Labs is hiring. Write to talent@northwind.example.')
+        self.assertNotIn('contact', areas(result))
+
+    def test_chat_app_instructions_only(self):
+        risky = CLEAN_TEXT + ' Send your resume via WhatsApp.'
+        self.assertIn('contact', areas(check.check_posting(**dict(CLEAN, text=risky)), 'risky'))
+        work = CLEAN_TEXT + ' Our recruiter will contact you after you apply; you will build WhatsApp integrations.'
+        self.assertNotIn('contact', areas(check.check_posting(**dict(CLEAN, text=work))))
+
     def test_asks_for_bank_or_id_details(self):
         for extra in ('Send your bank account details to get started.', 'Include your social security number with the application.'):
             with self.subTest(extra=extra):

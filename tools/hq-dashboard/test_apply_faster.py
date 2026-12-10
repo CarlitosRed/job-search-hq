@@ -269,6 +269,8 @@ class Outreach(ApplyFaster):
             'contact details': dict(body=self.outreach['body'] + ' Write to me at alex@example.com.'),
             'pay talk': dict(body=self.outreach['body'] + ' What salary range does the role pay?'),
             'contract talk': dict(body=self.outreach['body'] + ' Is it a contractor role?'),
+            'own rate': dict(body=self.outreach['body'] + ' My rate is $150 per hour.'),
+            'money per time': dict(body=self.outreach['body'] + ' I am looking for 90k a year.'),
             'too long': dict(body=self.outreach['body'] + ' More words here.' * 40),
             'ineligible evidence': dict(claims=[{'text': 'reviewed fictional agent output for a sample team', 'evidence': ['E-123']}], sources=['E-123']),
             'claim not in text': dict(claims=[{'text': 'led forty engineers', 'evidence': ['E-999']}]),
@@ -284,6 +286,12 @@ class Outreach(ApplyFaster):
                 self.outreach = original
                 self.assertEqual(task['status'], 'failed', name)
                 self.assertNotIn('outreach', self.tasks.posting(key)['fit'])
+
+    def test_ordinary_rates_are_fine(self):
+        key = self.analyze()
+        self.outreach['body'] += ' Your team cut its error rate last year.'
+        task = self.run_task({'kind': 'outreach', 'postingId': key, 'type': 'advice'})
+        self.assertEqual(task['status'], 'done', task['message'])
 
     def test_recruiter_email_needs_a_subject(self):
         key = self.analyze()
