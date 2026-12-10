@@ -1221,6 +1221,11 @@ class Tasks:
             while not self.stop_event.wait(0.2):
                 while not self.stop_event.is_set() and (claimed:=self.claim()):
                     key=claimed['id']
+                    if self.stop_event.is_set():
+                        # stop() may already have read the worker list: hand the task back instead of starting it.
+                        with self.lock,self.connect() as db,db:
+                            db.execute("UPDATE tasks SET status='queued',started=NULL WHERE id=? AND status='running'",(key,))
+                        break
                     worker=threading.Thread(target=self._run_thread,args=(claimed,),
                                             name='hq-career-task',daemon=True)
                     with self.lock:
