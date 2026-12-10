@@ -34,8 +34,6 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import lead_policy as policy
 import cv_layout
-from application_questions import parse_pasted, read_form as read_form_default
-from posting_check import check_posting
 RUBRIC_VERSION = 'v3.2'  #
 if RUBRIC_VERSION != policy.RUBRIC_VERSION:
     raise ValueError('Rubric version mismatch: AI worker')
@@ -708,6 +706,27 @@ EVIDENCE BANK JSON\n{json.dumps(bank['entries'], ensure_ascii=False)}
 UNTRUSTED POSTING JSON\n{json.dumps(context, ensure_ascii=False)}
 UNTRUSTED QUESTIONS JSON\n{json.dumps(questions, ensure_ascii=False)}
 Return exactly the requested JSON schema.'''
+
+
+@cache
+def apply_faster_module(name):
+    # Loaded on first use, so copies of this worker without the new files still import (CHQ-50/51).
+    spec = importlib.util.spec_from_file_location('hq_' + name, HERE / (name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def check_posting(link, company, text):
+    return apply_faster_module('posting_check').check_posting(link, company, text)
+
+
+def parse_pasted(text):
+    return apply_faster_module('application_questions').parse_pasted(text)
+
+
+def read_form_default(link):
+    return apply_faster_module('application_questions').read_form(link)
 
 
 @cache
