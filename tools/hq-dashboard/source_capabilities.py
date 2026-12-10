@@ -13,6 +13,15 @@ EMPLOYER_POSTING_HOSTS = {
     'amazon': ('www.amazon.jobs', 'amazon.jobs'),
 }
 
+SHORT_LINK_HOSTS = ('bit.ly', 'tinyurl.com', 't.co', 'goo.gl', 'ow.ly', 'is.gd', 'buff.ly', 'shorturl.at')
+FREE_SITE_HOSTS = ('forms.gle', 'sites.google.com', 'wixsite.com', 'blogspot.com',
+                   'weebly.com', 'typeform.com', 'jotform.com', 'jotform.io')
+FORM_BUILDERS_BY_PATH = {'docs.google.com': '/forms'}
+PERSONAL_EMAIL_DOMAINS = (
+    'yahoo.com', 'ymail.com', 'outlook.com', 'live.com', 'msn.com', 'aol.com', 'me.com', 'mail.com',
+    'gmx.com', 'gmx.net', 'yandex.com', 'zoho.com', 'proton.me', 'protonmail.com', 'pm.me',
+)
+
 LINKEDIN_GUEST_ORIGIN = 'https://www.linkedin.com'
 GETONBRD_ORIGIN = 'https://www.getonbrd.com'
 ELEMPLEO_ORIGIN = 'https://www.elempleo.com'

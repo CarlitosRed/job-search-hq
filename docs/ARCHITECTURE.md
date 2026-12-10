@@ -101,6 +101,12 @@ The CV response schema requires a separate 80-350 word plain-English `rationale`
 
 Running AI tasks become interrupted after restart and are not blindly rerun; already queued tasks can still run. Word export code removes defined note markers and keeps results as drafts in state. Existing document listings read `work/` separately; exports are not automatically enrolled there. CV fitting uses Windows Arial metrics and deletes lines/sentences without rewording; actual Word/Pages pagination still needs visual review. On-demand PC search and the daily search command are available. No daily scheduler is supplied.
 
+## Job reports, form answers and outreach
+
+The Check a posting result shows an interview-likelihood score from the existing analyze call. HQ keeps the score when at least two reasons quote the posting and cite eligible evidence. The report uses the tracker’s score bands and runs a rule-based fake-posting check locally.
+
+HQ reads public Greenhouse, Ashby and Lever application questions through the checked link transport. Pasted questions work too. The drafting task uses eligible evidence and skips personal details, uploads, pay and voluntary EEO questions. Advice notes, recruiter emails and follow-ups are saved as drafts with their evidence. The owner copies the text. HQ never sends messages or submits applications.
+
 ## Test strategy
 
 Windows CI uses Python 3.12, installs requirements plus Playwright/WebKit, builds PC HTML, and runs the suites listed in the [README](../README.md#tests). These cover fake-provider task validation, claim-map limits, document conversion/layout invariants, queue recovery, authentication, Host/Origin checks, request bounds, workbook conflicts, downloads, and browser flows. Browser geometry is checked at four widths including 375 px; local HTTPS tests require a fixed Git for Windows OpenSSL executable. CV fitting loads fixed Windows font paths.
