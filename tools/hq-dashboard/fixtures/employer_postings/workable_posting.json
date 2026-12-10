@@ -1,0 +1,36 @@
+{
+  "id": 1000001,
+  "shortcode": "AB12CD34EF",
+  "title": "Agent Systems Engineer - EMEA Remote",
+  "remote": true,
+  "location": {
+    "city": "Lisbon",
+    "country": "Portugal",
+    "countryCode": "PT",
+    "region": "Lisbon"
+  },
+  "locations": [
+    {
+      "city": "Lisbon",
+      "country": "Portugal",
+      "countryCode": "PT",
+      "hidden": false,
+      "region": "Lisbon"
+    }
+  ],
+  "state": "published",
+  "isInternal": false,
+  "code": "",
+  "published": "2026-12-02T00:00:00.000Z",
+  "type": "full",
+  "language": "en",
+  "department": [
+    "Engineering"
+  ],
+  "approvalStatus": "approved",
+  "workplace": "remote",
+  "description": "<p>Build and review AI agent workflows with the product team. Fixture text, trimmed from a public posting.</p>",
+  "requirements": "<p>Python.</p>",
+  "benefits": "<p>Remote.</p>",
+  "accountUid": "00000000-0000-0000-0000-000000000000"
+}

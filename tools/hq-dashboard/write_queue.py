@@ -69,7 +69,7 @@ class WriteQueue:
 
     def recent(self):
         with self.connect() as db:
-            rows = db.execute('SELECT id FROM edits ORDER BY created DESC LIMIT 20').fetchall()
+            rows = db.execute('SELECT id FROM edits ORDER BY created DESC, rowid DESC LIMIT 20').fetchall()
         return [self.get(row[0]) for row in rows]
 
     def dismiss(self, request_id):
@@ -84,7 +84,7 @@ class WriteQueue:
     def process_one(self):
         with self.lock:
             with self.connect() as db, db:
-                row = db.execute("SELECT id,path,payload FROM edits WHERE status='waiting' ORDER BY created LIMIT 1").fetchone()
+                row = db.execute("SELECT id,path,payload FROM edits WHERE status='waiting' ORDER BY created, rowid LIMIT 1").fetchone()
                 if not row:
                     return
                 request_id, path, body = row

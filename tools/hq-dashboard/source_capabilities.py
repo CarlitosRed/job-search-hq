@@ -2,6 +2,32 @@
 
 ADZUNA_MARKETS = frozenset('at au be br ca ch de es fr gb in it mx nl nz pl sg us za'.split())
 
+EMPLOYER_POSTING_HOSTS = {
+    'workday': 'myworkdayjobs.com',
+    'ashby': {'posting': 'jobs.ashbyhq.com', 'api': 'api.ashbyhq.com'},
+    'lever': {'jobs.lever.co': 'api.lever.co', 'jobs.eu.lever.co': 'api.eu.lever.co'},
+    'workable': 'apply.workable.com',
+    'successfactors': ('successfactors.com', 'successfactors.eu'),
+    'oracle': 'oraclecloud.com',
+    'cornerstone': 'csod.com',
+    'amazon': ('www.amazon.jobs', 'amazon.jobs'),
+}
+
+LINKEDIN_GUEST_ORIGIN = 'https://www.linkedin.com'
+GETONBRD_ORIGIN = 'https://www.getonbrd.com'
+ELEMPLEO_ORIGIN = 'https://www.elempleo.com'
+ELEMPLEO_SITES = {'CO': 'co', 'CR': 'cr'}
+REMOTEOK_API = 'https://remoteok.com/api'
+GETONBRD_MARKETS = frozenset('AR BO BR CL CO CR DO EC GT HN MX NI PA PE PR PY SV UY VE'.split())
+CORNERSTONE_CLOUD_SUFFIX = 'api.csod.com'
+PUBLIC_DATED_LEADS = {'linkedin_guest': 'linkedin', 'linkedin': 'linkedin',
+                      'getonbrd': 'getonbrd', 'elempleo': 'elempleo'}
+PUBLIC_DATE_LABELS = {'linkedin': 'LinkedIn', 'getonbrd': 'Get on Board', 'elempleo': 'Elempleo'}
+NEW_EMPLOYER_DATES = ('successfactors', 'oracle', 'cornerstone', 'amazon', 'careers_page')
+EXTRA_EMPLOYER_DATES = ('workable', 'smartrecruiters', *NEW_EMPLOYER_DATES)
+UNCONFIRMED_DATE_NOTE = 'Date not confirmed by employer'
+EXPLICIT_SOURCES = ('linkedin_guest', 'getonbrd', 'elempleo')
+
 CAPABILITIES = {
     'adzuna': dict(markets=ADZUNA_MARKETS, age_filter=True),
     'careerjet': dict(locales=None, age_filter=False, page_size=100, max_pages=10),
@@ -18,6 +44,9 @@ CAPABILITIES = {
     'rss_feeds': dict(markets='configured feeds', age_filter=False),
     'jobsdato': dict(age_filter=False),
     'linkedin': dict(markets='configured alerts', age_filter=False),
+    'linkedin_guest': dict(markets='location text', age_filter=True),
+    'getonbrd': dict(markets=GETONBRD_MARKETS, age_filter=False),
+    'elempleo': dict(markets=ELEMPLEO_SITES, age_filter=False),
     'careers_page': dict(markets='employer pages', age_filter=False),
     'agent_search': dict(markets='prompt', age_filter=False),
     'web_search': dict(markets='query', age_filter=False),
@@ -29,6 +58,7 @@ TRANSPORT = {
     'remotive': (2, 1, 12), 'remoteok': (2, 1, 12), 'arbeitnow': (2, 1, 12),
     'rss_feeds': (2, 6, 12), 'jobsdato': (2, 6, 12), 'web_search': (1.1, 53, 10),
     'linkedin': (0, 100, 5), 'configured_boards': (0.3, 300, 10), 'workday': (1.5, 150, 12),
+    'linkedin_guest': (3, 25, 12), 'getonbrd': (1, 25, 12), 'elempleo': (1, 25, 12),
     'careers_page': (0.35, 140, 10),
 }
 DISCOVERY_BUDGETS = {'himalayas': (12, 2), 'jobicy': (3, 2)}

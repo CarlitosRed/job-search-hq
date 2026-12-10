@@ -24,6 +24,7 @@ def read(fetch, queries, settings, *, max_age_days=_preferences.REVIEW_AGE):
                                what=query['words'], where=query['place'], max_days_old=max_age_days))
         data = fetch('GET', f'https://api.adzuna.com/v1/api/jobs/{country}/search/1?' + params)
         hits.extend(dict(url=row.get('redirect_url', ''), title=row.get('title', ''),
-                         company=(row.get('company') or {}).get('display_name', ''))
+                         company=(row.get('company') or {}).get('display_name', ''),
+                         **({'posted_on': row['created']} if row.get('created') else {}))
                     for row in data.get('results', []))
     return hits

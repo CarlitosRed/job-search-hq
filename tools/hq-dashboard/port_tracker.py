@@ -182,7 +182,7 @@ def main():
                 '  <section id="evidence-notes" class="banner a" hidden></section>\n'
                 '  <article id="report-view" class="report" hidden></article></div>')
         h = sub(h, '<button class="btn ghost" data-act="review"', '${pcJobDocs(j)}<button class="btn ghost" data-act="review"')
-        h = sub(h, '</style>', read('pc.css') + '</style>')
+        h = sub(h, '</style>', read('pc.css') + '\n' + read('weekly-target.css') + '</style>')
         h = h.replace('The assistant reads it and compares its requirements with your evidence bank.',
                       'Codex reads it and compares its requirements with your evidence bank.')
         h = h.replace('They stay drafts until the {{SCAN_TIME}} truth review.',
@@ -201,7 +201,7 @@ def main():
    <p id="s-err" class="banner full" role="alert" hidden></p>
    <div class="full tool-foot"><small id="s-msg" role="status"></small><button class="btn" id="s-go" type="submit">Search now</button></div>
   </form>''')
-        h = sub(h, 'boot();\n</script>', read('pc-tools.js') + '\nboot();\n</script>')
+        h = sub(h, 'boot();\n</script>', read('pc-tools.js') + '\n' + read('weekly-target.js') + '\nboot();\n</script>')
         h = sub(h, '</style>', '</style></head><body>')
         h = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">' + h + '</body></html>'
         target = HERE / 'pc-index.html'

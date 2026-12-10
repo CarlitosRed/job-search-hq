@@ -56,61 +56,215 @@ def credential_directory(root):
     return Path(root) / 'work' / 'agent-auth'
 
 
-def _protected_dacl(directory):
-    import ctypes
-    from ctypes import wintypes
+class _WindowsDacl:
+    # File objects, DACL_SECURITY_INFORMATION, and SE_DACL_PROTECTED.
+    _file_object = 1
+    _dacl_information = 4
+    _protected = 0x1000
+    _allow, _inherit_to_files_and_dirs, _inherited = 0, 0x03, 0x10
+    _full_access = 0x1f01ff  # FILE_ALL_ACCESS
 
-    security = ctypes.WinDLL('advapi32', use_last_error=True)
-    get_info = security.GetNamedSecurityInfoW
-    get_info.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
-                         ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
-                         ctypes.POINTER(ctypes.c_void_p))
-    get_info.restype = wintypes.DWORD
-    get_control = security.GetSecurityDescriptorControl
-    get_control.argtypes = (ctypes.c_void_p, ctypes.POINTER(wintypes.WORD), wintypes.LPDWORD)
-    get_control.restype = wintypes.BOOL
-    free = ctypes.WinDLL('kernel32').LocalFree
-    free.argtypes = (ctypes.c_void_p,)
-    free.restype = ctypes.c_void_p
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
 
-    descriptor = ctypes.c_void_p()
-    se_file_object, dacl_security_information = 1, 4
-    status = get_info(str(directory), se_file_object, dacl_security_information,
-                      None, None, None, None, ctypes.byref(descriptor))
-    if status:
-        raise ctypes.WinError(status)
-    try:
-        control, revision = wintypes.WORD(), wintypes.DWORD()
-        if not get_control(descriptor, ctypes.byref(control), ctypes.byref(revision)):
+        security = ctypes.WinDLL('advapi32', use_last_error=True)
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        pointer = ctypes.c_void_p
+        out_pointer = ctypes.POINTER(pointer)
+        dword, bool_ = wintypes.DWORD, wintypes.BOOL
+        handle, string = wintypes.HANDLE, wintypes.LPCWSTR
+
+        def bind(dll, name, result, *args):
+            function = getattr(dll, name)
+            function.argtypes = args
+            function.restype = result
+            return function
+
+        self._current_process = bind(kernel, 'GetCurrentProcess', handle)
+        self._close = bind(kernel, 'CloseHandle', bool_, handle)
+        self._free = bind(kernel, 'LocalFree', pointer, pointer)
+        self._open_token = bind(security, 'OpenProcessToken', bool_, handle, dword,
+                                ctypes.POINTER(handle))
+        self._token_info = bind(security, 'GetTokenInformation', bool_, handle, ctypes.c_int,
+                                pointer, dword, wintypes.LPDWORD)
+        self._convert_sid = bind(security, 'ConvertSidToStringSidW', bool_, pointer, out_pointer)
+        self._get_info = bind(security, 'GetNamedSecurityInfoW', dword, string, dword, dword,
+                               out_pointer, out_pointer, out_pointer, out_pointer, out_pointer)
+        self._get_control = bind(security, 'GetSecurityDescriptorControl', bool_, pointer,
+                                  ctypes.POINTER(wintypes.WORD), wintypes.LPDWORD)
+        self._acl_info = bind(security, 'GetAclInformation', bool_, pointer, pointer,
+                               dword, ctypes.c_int)
+        self._get_ace = bind(security, 'GetAce', bool_, pointer, dword, out_pointer)
+        self._convert_descriptor = bind(security, 'ConvertStringSecurityDescriptorToSecurityDescriptorW',
+                                         bool_, string, dword, out_pointer, wintypes.LPDWORD)
+        self._get_dacl = bind(security, 'GetSecurityDescriptorDacl', bool_, pointer,
+                               ctypes.POINTER(bool_), out_pointer, ctypes.POINTER(bool_))
+        self._set_info = bind(security, 'SetNamedSecurityInfoW', dword, string, dword, dword,
+                               pointer, pointer, pointer, pointer)
+
+    def _sid_string(self, sid):
+        import ctypes
+
+        string = ctypes.c_void_p()
+        if not self._convert_sid(sid, ctypes.byref(string)):
             raise ctypes.WinError(ctypes.get_last_error())
-        se_dacl_protected = 0x1000
-        return bool(control.value & se_dacl_protected)
-    finally:
-        free(descriptor)
+        try:
+            return ctypes.wstring_at(string)
+        finally:
+            self._free(string)
+
+    def user_sid(self):
+        import ctypes
+        from ctypes import wintypes
+
+        token = wintypes.HANDLE()
+        token_query, token_user, insufficient_buffer = 0x0008, 1, 122
+        if not self._open_token(self._current_process(), token_query, ctypes.byref(token)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            size = wintypes.DWORD()
+            self._token_info(token, token_user, None, 0, ctypes.byref(size))
+            error = ctypes.get_last_error()
+            if error != insufficient_buffer:
+                raise ctypes.WinError(error)
+            user = ctypes.create_string_buffer(size.value)
+            if not self._token_info(token, token_user, user, len(user), ctypes.byref(size)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            # TOKEN_USER starts with SID_AND_ATTRIBUTES, whose first member is the SID pointer.
+            return self._sid_string(ctypes.c_void_p.from_buffer(user))
+        finally:
+            self._close(token)
+
+    @contextmanager
+    def _read(self, path):
+        import ctypes
+        from ctypes import wintypes
+
+        descriptor, dacl = ctypes.c_void_p(), ctypes.c_void_p()
+        status = self._get_info(str(path), self._file_object, self._dacl_information,
+                                None, None, ctypes.byref(dacl), None, ctypes.byref(descriptor))
+        if status:
+            raise ctypes.WinError(status)
+        try:
+            control, revision = wintypes.WORD(), wintypes.DWORD()
+            if not self._get_control(descriptor, ctypes.byref(control), ctypes.byref(revision)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            yield bool(control.value & self._protected), dacl
+        finally:
+            self._free(descriptor)
+
+    def _ace_count(self, dacl):
+        import ctypes
+        from ctypes import wintypes
+
+        # ACL_SIZE_INFORMATION holds AceCount, AclBytesInUse, and AclBytesFree.
+        info = (wintypes.DWORD * 3)()
+        acl_size_information = 2
+        if not self._acl_info(dacl, info, ctypes.sizeof(info), acl_size_information):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return info[0]
+
+    def _ace(self, dacl, index):
+        import ctypes
+
+        ace = ctypes.c_void_p()
+        if not self._get_ace(dacl, index, ctypes.byref(ace)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return ace.value
+
+    def folder_is_locked(self, directory, user_sid):
+        import ctypes
+        from ctypes import wintypes
+
+        with self._read(directory) as (protected, dacl):
+            if not protected or not dacl or self._ace_count(dacl) != 3:
+                return False
+            sids = []
+            for index in range(3):
+                ace = self._ace(dacl, index)
+                kind, flags = ctypes.string_at(ace, 2)
+                if kind != self._allow or flags != self._inherit_to_files_and_dirs:
+                    return False
+                # ACCESS_ALLOWED_ACE has a four-byte header and mask followed by its SID.
+                if wintypes.DWORD.from_address(ace + 4).value != self._full_access:
+                    return False
+                sids.append(self._sid_string(ace + 8))
+            return sorted(sids) == sorted((user_sid, 'S-1-5-18', 'S-1-5-32-544'))
+
+    def file_inherits(self, path):
+        import ctypes
+
+        try:
+            with self._read(path) as (protected, dacl):
+                # The second byte of every ACE header is AceFlags.
+                return (not protected and bool(dacl)
+                        and all(ctypes.c_ubyte.from_address(self._ace(dacl, index) + 1).value
+                                & self._inherited for index in range(self._ace_count(dacl))))
+        except FileNotFoundError:
+            # A concurrent credential write may have renamed a temporary file.
+            return True
+
+    def lock_folder(self, directory, user_sid):
+        import ctypes
+        from ctypes import wintypes
+
+        sddl = f'D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{user_sid})'
+        descriptor = ctypes.c_void_p()
+        sddl_revision = 1
+        if not self._convert_descriptor(sddl, sddl_revision, ctypes.byref(descriptor), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            dacl = ctypes.c_void_p()
+            present, defaulted = wintypes.BOOL(), wintypes.BOOL()
+            if not self._get_dacl(descriptor, ctypes.byref(present), ctypes.byref(dacl),
+                                  ctypes.byref(defaulted)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if not present or not dacl:
+                raise Stop(REPAIR_ERROR) from None
+            protected_dacl_information = 0x80000000
+            status = self._set_info(str(directory), self._file_object,
+                                    protected_dacl_information | self._dacl_information,
+                                    None, None, dacl, None)
+            if status:
+                raise ctypes.WinError(status)
+        finally:
+            self._free(descriptor)
 
 
 def repair_directory(directory):
-    """Migrate a legacy Windows ACL using the parent folder's inheritance."""
+    """On Windows, give the site account, SYSTEM and Administrators full access.
+
+    Protect the folder from parent permissions and make its files inherit from it.
+    """
     if os.name != 'nt':
         return
     with _repair_lock:
         try:
-            protected = _protected_dacl(directory)
-        except FileNotFoundError:
-            return
+            acl = _WindowsDacl()
+            user_sid = acl.user_sid()
+            try:
+                locked = acl.folder_is_locked(directory, user_sid)
+            except FileNotFoundError:
+                return
+            with os.scandir(directory) as entries:
+                children = list(entries)
+            if locked and all(child.is_dir(follow_symlinks=False) or acl.file_inherits(child.path)
+                              for child in children):
+                return
+
+            acl.lock_folder(directory, user_sid)
+            if children:
+                icacls = os.path.expandvars(r'%SystemRoot%\System32\icacls.exe')
+                result = subprocess.run([icacls, str(Path(directory) / '*'),
+                                         '/reset', '/T', '/C', '/Q', '/L'],
+                                        shell=False, capture_output=True, timeout=30)
+                if result.returncode or result.stderr:
+                    raise Stop(REPAIR_ERROR) from None
         except PermissionError:
             raise Stop(OPEN_ERROR) from None
-        except OSError:
+        except (OSError, subprocess.SubprocessError):
             raise Stop(REPAIR_ERROR) from None
-        if protected:
-            icacls = os.path.expandvars(r'%SystemRoot%\System32\icacls.exe')
-            try:
-                result = subprocess.run([icacls, str(directory), '/reset', '/T', '/C', '/Q', '/L'],
-                                        shell=False, capture_output=True, timeout=30)
-            except (OSError, subprocess.SubprocessError):
-                raise Stop(REPAIR_ERROR) from None
-            if result.returncode or result.stderr:
-                raise Stop(REPAIR_ERROR)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -287,7 +441,7 @@ class Store:
         path = path or self.path
         try:
             if os.name == 'nt':
-                # On Windows, 0o700 protects the DACL and can lock out the owner.
+                # Give the site account access explicitly before opening credential files.
                 self.directory.mkdir(parents=True, exist_ok=True)
                 repair_directory(self.directory)
             else:

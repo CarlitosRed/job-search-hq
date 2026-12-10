@@ -18,6 +18,7 @@ import time
 import unittest
 from contextlib import closing
 import uuid
+from unittest import mock
 
 import openpyxl
 
@@ -391,10 +392,13 @@ class DraftTask(unittest.TestCase):
         self.tasks.stop()
         self.temp.cleanup()
 
-    def run_cv(self, text):
+    def submit_analysis(self):
         p = {'kind': 'analyze', 'requestId': str(uuid.uuid4()),
              'posting': {'company': 'Example Company', 'role': 'Example Engineer', 'link': '', 'text': 'Fictional posting. ' * 20}, 'images': []}
-        posting = self.tasks.submit(p)
+        return self.tasks.submit(p)
+
+    def run_cv(self, text):
+        posting = self.submit_analysis()
         self.tasks.process_one()
         self.cv = text
         self.tasks.submit({'kind': 'cv', 'requestId': str(uuid.uuid4()), 'postingId': posting})
@@ -406,6 +410,25 @@ class DraftTask(unittest.TestCase):
         self.assertEqual(task['status'], 'failed')
         self.assertIn('#77', task['message'])
         self.assertNotIn('cv_markdown', self.tasks.posting(posting)['fit'])
+
+    def test_tasks_made_in_one_clock_tick_still_list_newest_first(self):
+        with mock.patch.object(ai, 'now', return_value='2026-01-02T03:04:05+00:00'):
+            _, task = self.run_cv('# Alex Example\n## Experience\n- Fictional skill.\n- ' + PR_LINE)
+            self.assertEqual((task['kind'], task['status']), ('cv', 'failed'))
+
+            # Stage two queued rows in the journal because submit allows only one active task.
+            # This half documents the oldest-first rule; SQLite already returns tied rows in rowid order, so it cannot fail today.
+            first = self.submit_analysis()
+            with self.tasks.connect() as db, db:
+                db.execute("UPDATE tasks SET status='interrupted' WHERE id=?", (first,))
+            second = self.submit_analysis()
+            with self.tasks.connect() as db, db:
+                db.execute("UPDATE tasks SET status='queued' WHERE id=?", (first,))
+
+            self.tasks.process_one()
+            statuses = {task['id']: task['status'] for task in self.tasks.list_tasks()}
+            self.assertEqual(statuses[first], 'done')
+            self.assertEqual(statuses[second], 'queued')
 
     def test_clean_draft_is_saved(self):
         posting, task = self.run_cv('# Alex Example\n## Experience\n- Fictional skill.\n- Reviewed 21 merged PRs.')

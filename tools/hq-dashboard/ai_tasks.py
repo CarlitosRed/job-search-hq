@@ -711,7 +711,7 @@ class Tasks:
 
     def list_tasks(self):
         with self.connect() as db:
-            rows=db.execute('SELECT id,kind,status,message,result,created FROM tasks ORDER BY created DESC LIMIT 30').fetchall()
+            rows=db.execute('SELECT id,kind,status,message,result,created FROM tasks ORDER BY created DESC, rowid DESC LIMIT 30').fetchall()
         return [dict(zip(('id','kind','status','message','result','createdAt'),row)) for row in rows]
 
     def postings(self):
@@ -844,7 +844,7 @@ class Tasks:
     def process_one(self):
         with self.lock:
             with self.connect() as db,db:
-                row=db.execute("SELECT id,kind,payload FROM tasks WHERE status='queued' ORDER BY created LIMIT 1").fetchone()
+                row=db.execute("SELECT id,kind,payload FROM tasks WHERE status='queued' ORDER BY created, rowid LIMIT 1").fetchone()
                 if not row:return
                 key,kind,body=row
                 p=json.loads(body)['task']

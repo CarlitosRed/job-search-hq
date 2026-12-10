@@ -295,24 +295,32 @@ def country_facet(facets, countries, aliases=None):
 
 class WorkdayQueue:
     """Allow another host to run when a Workday read is asked to wait."""
-    def __init__(self, run_deadline):
+    def __init__(self, run_deadline, request_cap=None):
         self.run_deadline = run_deadline
         self.host_ready = {}
-        self.shared_ready = 0
-        self.succeeded()
-
-    def succeeded(self):
-        self.cooldown = 30
+        self.cooldowns = {}
+        self.requests = {}
+        self.request_cap = request_cap
         self.last_limited = ''
+
+    def request(self, host):
+        count = self.requests.get(host, 0)
+        if self.request_cap is not None and count >= self.request_cap:
+            raise WorkdayReadLimit('reached the per-host request budget', 200)
+        self.requests[host] = count + 1
+
+    def succeeded(self, host):
+        self.cooldowns.pop(host, None)
+        if self.last_limited == host:
+            self.last_limited = ''
 
     def limited(self, host, seconds):
         now = time.monotonic()
         self.last_limited = host
         if seconds is None:
-            self.shared_ready = now + self.cooldown
-            self.cooldown = min(self.cooldown * 2, 240)
-        else:
-            self.host_ready[host] = now + seconds
+            seconds = self.cooldowns.get(host, 30)
+            self.cooldowns[host] = min(seconds * 2, 240)
+        self.host_ready[host] = now + seconds
 
     def read(self, tasks):
         pending = [(key, host.lower(), start, None, self.run_deadline) for key, host, start in tasks]
@@ -323,7 +331,7 @@ class WorkdayQueue:
             now = time.monotonic()
 
             def ready_at(host):
-                return max(now, self.shared_ready, self.host_ready.get(host, 0))
+                return max(now, self.host_ready.get(host, 0))
 
             def priority(task):
                 _, host, _, _, deadline = task
@@ -459,8 +467,11 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
         return True
 
     def request(method, target, body=None, *, posting_detail=False):
+        host = source['host'].lower()
         for delay in (5, 15, 45, None):
             pause(0)
+            if queue is not None:
+                queue.request(host)
             rows.attempted = True
             try:
                 if fetch is fetch_json:
@@ -474,9 +485,9 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
                 if posting_detail and 300 <= status < 500 and status not in (408, 429):
                     raise WorkdayPostingError(failure.explanation, status) from None
                 if status == 429 and queue is not None:
-                    queue.limited(source['host'].lower(), seconds)
+                    queue.limited(host, seconds)
                     if delay is None:
-                        raise failure from None
+                        raise WorkdayReadLimit('asked us to slow down', status) from None
                     if not (yield deadline, False):
                         raise budget_error(status)
                     pause(0, status)
@@ -493,7 +504,7 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
                 raise board_failure(error) from None
             else:
                 if queue is not None:
-                    queue.succeeded()
+                    queue.succeeded(host)
                 if time.monotonic() >= deadline:
                     raise budget_error(200)
                 return data
@@ -788,7 +799,14 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
     rows.http_status = failure.status if failure else 200
     total_pages = None if total is None else (total + WORKDAY_PAGE_SIZE - 1) // WORKDAY_PAGE_SIZE
     reasons = []
-    if problem:
+    paused_host = isinstance(problem, WorkdayReadLimit) and (
+        problem.status == 429 or problem.explanation == 'reached the per-host request budget')
+    if paused_host:
+        reasons.append('Workday board partly read, continues next run.')
+        if problem.status == 429:
+            reasons.append(read_reason('Workday', problem.explanation, problem.status,
+                                       rows.page, total_pages, rows.rows_read))
+    elif problem:
         reasons.append(read_reason('Workday', problem.explanation, problem.status, rows.page, total_pages, rows.rows_read))
         if problem.status == 429:
             reasons.append('This board will be retried on the next search.')
@@ -816,7 +834,8 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
     if rows.skipped_details:
         reasons.append(f'{rows.skipped_details} posting detail requests skipped (posting-specific error).')
     rows.reason = ' '.join(reasons)
-    rows.read = ('partial' if rows.rows_read else 'failed') if problem else 'complete'
+    rows.read = ('partial' if rows.rows_read or paused_host else 'failed') if problem else 'complete'
+    rows.resume_planned = rows.read == 'partial' and isinstance(problem, WorkdayReadLimit)
     return rows
 
 

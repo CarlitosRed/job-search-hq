@@ -1,0 +1,11 @@
+{
+  "status": 0,
+  "data": {
+    "displayTitle": "Data Analyst",
+    "externalDescription": "<p>Prepare business reports.</p>",
+    "ref": "req101",
+    "allowApply": true,
+    "primaryLocation": {"city": "Example City", "country": "PT"},
+    "additionalLocations": []
+  }
+}

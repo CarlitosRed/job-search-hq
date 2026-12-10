@@ -1,0 +1,14 @@
+{
+  "status": 0,
+  "data": {
+    "postings": [
+      {
+        "id": 1001,
+        "careerSiteId": 2,
+        "startDate": "2026-12-04T00:00:00",
+        "endDate": "2026-12-20T23:59:59",
+        "postingUrl": "/ux/ats/careersite/2/home/requisition/101"
+      }
+    ]
+  }
+}
