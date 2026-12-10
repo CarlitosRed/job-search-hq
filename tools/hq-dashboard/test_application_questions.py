@@ -187,10 +187,12 @@ class Classify(unittest.TestCase):
     def test_past_work_and_location_wording(self):
         for label in ('Have you worked for Northwind Labs before?', 'Have you ever worked for our company?',
                       'Have you previously interviewed with us?', 'Where are you located?',
-                      'Are you currently located in Portugal?', 'Are you a former employee?'):
+                      'Are you currently located in Portugal?', 'Are you a former employee?',
+                      'Have you ever been employed by Northwind Labs?', 'Where are you physically based?'):
             with self.subTest(label=label):
                 self.assertEqual(aq.classify(label, 'text'), 'details')
-        for label in ('Describe a defect you located in production.', 'Describe a project you previously led.'):
+        for label in ('Describe a defect you located in production.', 'Describe a project you previously led.',
+                      'Describe a project you worked on before joining your current team.', 'Have you worked with Python?'):
             with self.subTest(label=label):
                 self.assertEqual(aq.classify(label, 'long_text'), 'question')
 

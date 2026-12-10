@@ -121,6 +121,14 @@ class PostingCheck(unittest.TestCase):
         result = check.check_posting(link='https://careers.example.org/1', company='Mail', text='Mail is hiring. Write to hiring@megamail.com.')
         self.assertIn('contact', areas(result))
 
+    def test_shared_job_platforms_and_lookalikes_do_not_verify_an_email(self):
+        result = check.check_posting(link='https://northwind.wd1.myworkdayjobs.com/Careers/job/42', company='Northwind Labs',
+                                     text='Northwind Labs is hiring. Write to hiring@someothercompany.myworkdayjobs.com.')
+        self.assertIn('contact', areas(result))
+        result = check.check_posting(link='https://careers.example.org/1', company='Example Robotics',
+                                     text='Example Robotics is hiring. Write to hiring@example-robotics.net.')
+        self.assertIn('contact', areas(result))
+
     def test_email_on_the_link_domain_is_fine(self):
         result = check.check_posting(link='https://careers.northwind.example/jobs/1', company='Northwind Labs',
                                      text='Northwind Labs is hiring. Write to talent@northwind.example.')
@@ -129,8 +137,11 @@ class PostingCheck(unittest.TestCase):
     def test_chat_app_instructions_only(self):
         risky = CLEAN_TEXT + ' Send your resume via WhatsApp.'
         self.assertIn('contact', areas(check.check_posting(**dict(CLEAN, text=risky)), 'risky'))
-        work = CLEAN_TEXT + ' Our recruiter will contact you after you apply; you will build WhatsApp integrations.'
-        self.assertNotIn('contact', areas(check.check_posting(**dict(CLEAN, text=work))))
+        for work in (' Our recruiter will contact you after you apply; you will build WhatsApp integrations.',
+                     ' In this role, you will build WhatsApp chat integrations.'):
+            with self.subTest(work=work):
+                self.assertNotIn('contact', areas(check.check_posting(**dict(CLEAN, text=CLEAN_TEXT + work))))
+        self.assertIn('contact', areas(check.check_posting(**dict(CLEAN, text=CLEAN_TEXT + ' Contact our recruiter on the Signal app.')), 'risky'))
 
     def test_asks_for_bank_or_id_details(self):
         for extra in ('Send your bank account details to get started.', 'Include your social security number with the application.'):

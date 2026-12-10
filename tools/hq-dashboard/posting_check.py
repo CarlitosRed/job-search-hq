@@ -6,7 +6,7 @@ import sys
 from urllib.parse import unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from source_capabilities import FORM_BUILDERS_BY_PATH, FREE_SITE_HOSTS, PERSONAL_EMAIL_DOMAINS, SHORT_LINK_HOSTS
+from source_capabilities import SHARED_JOB_HOSTS, FORM_BUILDERS_BY_PATH, FREE_SITE_HOSTS, PERSONAL_EMAIL_DOMAINS, SHORT_LINK_HOSTS
 
 
 def _company_key(value):
@@ -28,12 +28,14 @@ def _registrable(host):
 
 
 def _employer_domain(domain, link_host, name):
-    """An email domain counts as the employer's only when it shares the link's owner domain,
-    or its own owner label is exactly the company name (a name inside another domain is not proof)."""
+    """An email domain counts as the employer's only when it shares the link's owner domain (not a shared job
+    platform), or its own owner label is exactly the company name with no extra hyphens or words. A lookalike
+    spelled exactly like the company still passes: without a known employer domain it cannot be told apart."""
     owner = _registrable(domain)
-    if link_host and not _is_ip(link_host) and owner == _registrable(link_host):
+    if (link_host and not _is_ip(link_host) and not _host_matches(owner, SHARED_JOB_HOSTS)
+            and owner == _registrable(link_host)):
         return True
-    return bool(name) and name != 'unknown' and _company_key(owner.split('.')[0]) == name
+    return bool(name) and name != 'unknown' and owner.split('.')[0] == name
 
 
 def _is_ip(host):
@@ -58,8 +60,8 @@ TRANSACTIONS = (
     (r'\b(?:gift cards?|wire transfers?)\b', 'The posting mentions gift cards or wire transfers.'),
 )
 # The app must be where you are sent (via/on/through it, or its number or handle), not a product you build.
-CHAT = re.compile(r'\b(?:via|on|through|over|using)\s+(?:telegram|whatsapp|(?-i:Signal))\b'
-                  r'|\b(?:telegram|whatsapp|(?-i:Signal))\s+(?:number|id|handle|account|chat|group|message|interview)s?\b', re.I)
+CHAT = re.compile(r'\b(?:via|on|through|over|using)\s+(?:(?:the|our|a)\s+)?(?:telegram|whatsapp|(?-i:Signal))\b'
+                  r'|\b(?:telegram|whatsapp|(?-i:Signal))\s+(?:number|id|handle|account|group|interview)s?\b', re.I)
 CONTACT = re.compile(r'\b(?:interview(?:s|ed|ing)?|contact|reach|message|chat|recruiters?|hiring manager|send|submit|share|'
                      r'apply|application|resume|résumé|cv|text|add)\b', re.I)
 PRIVATE_DETAILS = re.compile(

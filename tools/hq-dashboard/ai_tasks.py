@@ -49,8 +49,10 @@ OUTREACH_PURPOSE = {
 OUTREACH_PLACEHOLDERS = ('[First name]', '[Their role]', '[Date you applied]')
 NO_PAY_OR_CONTRACT = re.compile(
     r'\b(?:salar(?:y|ies)|compensation|pay|wages?|(?:hourly|daily|day|billing) rates?|my rates?|rates? for (?:this|the) role|'
-    r'contracts?|contractors?|freelanc\w*|per (?:hour|annum)|hourly)\b'
-    r'|(?:[$€£]\s?\d[\d,.]*|\b\d[\d,.]*\s?k\b)\s*(?:k\b)?\s*(?:/|per|an?)\s*(?:hour|hr|day|week|month|year)\b', re.I)
+    r'contracts?|contractors?|freelanc\w*)\b'
+    # A time unit counts only after money: a currency symbol or code, or a k amount ("1,000 requests per hour" is fine).
+    r'|(?:[$€£]\s?\d[\d,.]*|\b(?:usd|eur|gbp|cad|aud|mxn|brl|cop|crc)\s?\d[\d,.]*|\b\d[\d,.]*\s?k\b)\s*(?:k\b)?'
+    r'\s*(?:/|per|an?)\s*(?:hour|hr|day|week|month|year|annum)\b', re.I)
 FORM_EMPLOYMENT_TERMS = re.compile(
     r'\b(?:salar(?:y|ies)|compensation|pay|wages?|(?:hourly|daily|day|expected|desired|billing) rates?|'
     r'contract (?:type|preferences?)|type of contract|independent contractor|freelance work)\b', re.I)

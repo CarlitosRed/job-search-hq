@@ -27,7 +27,7 @@ PAY = r'\b(?:salar(?:y|ies)|compensation|pay|rates?|contract (?:type|preferences
 DETAILS = (
     r'^name\W*$|\b(?:first|last|full|legal|preferred|your) name\b|\bname you\b|\b(?:e-?mail|phone|address|linked\s?in|git\s?hub|website|portfolio url|location|countr(?:y|ies)|'
     r'city|residence|time\s*zone|authori[sz](?:ed|ation)|eligib(?:le|ility)|permits?|visas?|sponsorship|'
-    r'relocat\w*|where (?:are|do) you (?:located|live|based)|(?:are|is) you(?:r)? (?:currently )?(?:located|based|living)|notice period|start date|how did you hear|referrals?|previously (?:worked|been employed|applied|interviewed)|(?:worked|been employed|interned|consulted|applied)\b[^?.]{0,60}\bbefore|(?:worked|been employed|interned|consulted) (?:at|for|with) (?:us|our (?:company|team|organi[sz]ation))|former (?:employee|intern|contractor)|employment agreements?|non-?compete|restrictive covenants?|accommodations?)\b'
+    r'relocat\w*|where (?:are|do) you (?:\w+ ){0,2}(?:located|live|living|based|reside)|(?:are|is) you(?:r)? (?:\w+ ){0,2}(?:located|based|living|residing) (?:in|at|out of)|notice period|start date|how did you hear|referrals?|previously (?:worked|been employed|applied|interviewed) (?:at|for|by|with)|have you (?:ever |previously )?(?:worked|been employed|interned|consulted) (?:at|for|by)|have you (?:ever |previously )?applied (?:to|for|at|with)|employed by|(?:worked|been employed|interned|consulted) (?:at|for|with) (?:us|our (?:company|team|organi[sz]ation))|former (?:employee|intern|contractor)|employment agreements?|non-?compete|restrictive covenants?|accommodations?)\b'
 )
 UPLOAD = r'\b(?:upload|attach)\b.*\b(?:file|resume|cv|cover letter|document)\b|^(?:resume(?:/cv)?|cv)\b'
 

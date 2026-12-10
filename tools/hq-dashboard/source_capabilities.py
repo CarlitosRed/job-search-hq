@@ -16,6 +16,10 @@ EMPLOYER_POSTING_HOSTS = {
 SHORT_LINK_HOSTS = ('bit.ly', 'tinyurl.com', 't.co', 'goo.gl', 'ow.ly', 'is.gd', 'buff.ly', 'shorturl.at')
 FREE_SITE_HOSTS = ('forms.gle', 'sites.google.com', 'wixsite.com', 'blogspot.com',
                    'weebly.com', 'typeform.com', 'jotform.com', 'jotform.io')
+# Job platforms many employers share: a matching domain here proves nothing about who wrote an email.
+SHARED_JOB_HOSTS = ('myworkdayjobs.com', 'greenhouse.io', 'lever.co', 'ashbyhq.com', 'workable.com', 'smartrecruiters.com',
+                    'icims.com', 'successfactors.com', 'successfactors.eu', 'oraclecloud.com', 'csod.com', 'bamboohr.com',
+                    'recruitee.com', 'teamtailor.com', 'jobvite.com', 'breezy.hr', 'personio.com', 'personio.de')
 FORM_BUILDERS_BY_PATH = {'docs.google.com': '/forms'}
 PERSONAL_EMAIL_DOMAINS = (
     'yahoo.com', 'ymail.com', 'outlook.com', 'live.com', 'msn.com', 'aol.com', 'me.com', 'mail.com',
