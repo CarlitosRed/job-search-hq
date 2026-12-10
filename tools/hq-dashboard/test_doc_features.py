@@ -448,5 +448,47 @@ class ReviewFixes(Base):
                 module._raise_usage_limit('Codex', text)
 
 
+class CodexReview(Base):
+    """Codex Sol review of the Claude-written fixes (2026-12-10)."""
+
+    def seam(self):
+        spec = importlib.util.spec_from_file_location('doc_features_seam2', HERE / 'ai_seam.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def run_cli(self, module, stdout='', stderr=''):
+        done = mock.Mock(returncode=1, stdout=stdout, stderr=stderr)
+        with mock.patch.object(module.shutil, 'which', return_value='codex'), \
+                mock.patch.object(module.subprocess, 'run', return_value=done):
+            module.run_cli('prompt', {'type': 'object'}, self.state)
+
+    def test_an_echoed_prompt_that_mentions_a_rate_limit_is_not_a_usage_limit(self):
+        module = self.seam()
+        echoed = ('user\nFictional posting: you will design rate limit and quota exceeded handling.\n'
+                  'ERROR: stream disconnected before completion\n')
+        with self.assertRaises(RuntimeError) as caught:
+            self.run_cli(module, stderr=echoed)
+        self.assertFalse(getattr(caught.exception, 'usage_limit', False))
+        with self.assertRaises(module.UsageLimitError):
+            self.run_cli(module, stderr="user\nFictional posting.\nERROR: You've hit your usage limit. Try again later.\n")
+
+    def test_a_claude_session_limit_is_a_usage_limit(self):
+        module = self.seam()
+        envelope = json.dumps({'type': 'result', 'is_error': True, 'api_error_status': 429,
+                               'result': "You've hit your session limit"})
+        done = mock.Mock(returncode=1, stdout=envelope, stderr='')
+        with mock.patch.object(module.shutil, 'which', return_value='claude'), \
+                mock.patch.object(module.subprocess, 'run', return_value=done), \
+                self.assertRaises(module.UsageLimitError):
+            module.claude_envelope('prompt', {'type': 'object'})
+
+    def test_stop_never_joins_a_worker_that_has_not_started(self):
+        self.tasks.start()
+        with self.tasks.lock:
+            self.tasks.workers.append(threading.Thread(target=lambda: None, name='hq-career-task'))
+        self.tasks.stop()
+
+
 if __name__ == '__main__':
     unittest.main()
