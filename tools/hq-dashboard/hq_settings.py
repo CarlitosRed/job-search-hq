@@ -106,6 +106,10 @@ def load(root=None, defaults_root=None, *, merge_search_engines=False, legacy_re
             if key == 'search_engines' and merge_search_engines and isinstance(value, dict):
                 value = preference_module().merge_engines(values[key], value)
             values[key] = value
+    if 'ai_max_parallel' in values:
+        parallel = values['ai_max_parallel']
+        if type(parallel) is not int or not 1 <= parallel <= 4:
+            raise ValueError('ai_max_parallel must be a whole number from 1 to 4.')
     links = values['owner_links']
     if not isinstance(links, list) or any(
             not isinstance(link, dict) or set(link) != {'label', 'text', 'url'}

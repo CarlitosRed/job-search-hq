@@ -21,12 +21,14 @@ jobs:
       - run: python -I tools/hq-dashboard/test_cv_onepage.py
       - run: python -I tools/hq-dashboard/test_pc_server.py
       - run: python -I tools/hq-dashboard/test_weekly_target.py
+      - run: python -I tools/hq-dashboard/test_doc_features.py
       - run: python -I tools/hq-dashboard/test_job_search.py
       - run: python -I tools/hq-dashboard/test_lead_policy.py
       - run: python -I tools/hq-dashboard/test_lead_ranker.py
       - run: python -I tools/hq-dashboard/test_link_fetch.py
       - run: node tools/hq-dashboard/test_importance.js
       - run: node tools/hq-dashboard/test_weekly_target.js
+      - run: node tools/hq-dashboard/test_doc_features.js
       - run: python -I tools/hq-dashboard/test_profile.py
       - run: python -I tools/hq-dashboard/test_rubric_versions.py
       - run: python -I tools/hq-dashboard/test_data_root.py

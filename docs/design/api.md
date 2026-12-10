@@ -18,7 +18,7 @@
 | GET `/api/version` | Refresh tokens for tracker and Fit. Example response `{"version":"V","fitVersion":12}`. |
 | GET `/api/writes` | Recent saves; no body → 200 `{"writes":[]}`. |
 | GET `/api/health` | Local status; no body → 200 `{"server":"running","workbookAvailable":true,"pendingWrites":0,"scan":{"state":"unknown"}}`. |
-| GET `/api/ai/state` | Task/posting state; no body → 200 `{"rubric_version":<current value>,"tasks":[],"postings":[]}`. |
+| GET `/api/ai/state` | Task/posting state and sorted IDs of applied jobs; no body → 200 `{"rubric_version":<current value>,"tasks":[],"postings":[],"applied_jobs":[]}`. |
 | GET `/api/search/state` | Recent searches and source labels; no body → 200 `{"searches":[],"sources":[{"id":"gitlab","label":"GitLab"},...]}`. `sources` is the built-in set of public company job boards defined by `SOURCES` in `tools/hq-dashboard/job_search.py`; these are real company names. |
 | GET `/api/cvs` | CV list; no body → 200 `{"files":[]}`. |
 | GET `/api/cvs/D` | CV download by returned id; no body → 200 Word bytes. |
@@ -34,6 +34,8 @@
 | POST `/api/writes/dismiss` | Resolve inspected pending edit; `{"id":"R"}` → 200 `{"write":{"id":"R","status":"cancelled"}}`. This dismisses a save, not a job. |
 | POST `/api/search/submit` | Start manual search; `{"requestId":"R","query":"Workflow Automation Analyst","location":"","remote":true}` → 202 `{"id":"R"}`. |
 | POST `/api/ai/submit` | Queue analysis; `{"requestId":"R","kind":"analyze","posting":{"company":"Example Cloud Co","role":"Workflow Automation Analyst","link":"https://example.com/jobs/1","text":""},"images":[]}` → 202 `{"id":"R"}`. The demo URL is fictional; acceptance does not mean it can be fetched or analyzed. |
+| POST `/api/ai/submit` | Revise an existing draft with `{"requestId":"R","kind":"revise","postingId":"P","doc":"cv","feedback":"Shorten the summary."}` → 202 `{"id":"R"}`. Also accepts `doc:"letter"`. |
+| POST `/api/ai/submit` | Build STAR stories for a posting linked to an applied job with `{"requestId":"R","kind":"stories","postingId":"P"}` → 202 `{"id":"R"}`. |
 | POST `/api/ai/link` | Link reviewed posting to job; `{"id":"P","jobId":"Jobs|2"}` → 200 `{"ok":true}`. |
 | POST `/api/ai/export` | Download created draft; `{"id":"P","kind":"cv"}` → 200 Word bytes; `kind:"letter"` exports its letter. Missing/invalid draft: 400. |
 
