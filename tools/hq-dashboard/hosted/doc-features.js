@@ -8,7 +8,7 @@ const DocFeatures={
   const count=history?.length||0;
   const latest=count?`<p class="mut">Revised ${count} ${count===1?'time':'times'} · last: "${esc(history[count-1].feedback)}"</p>`:'';
   return `<div class="doc-revise"><label class="f" for="rv-fix-${which}">What should change?</label>
-   <textarea class="inp" id="rv-fix-${which}" rows="2" maxlength="1000" placeholder="e.g. Lead with the support work and keep the summary shorter">${esc(draft??'')}</textarea>
+   <textarea class="inp" id="rv-fix-${which}" rows="2" maxlength="1000" placeholder="e.g. Lead with the support work and keep the summary shorter">${draft?.startsWith('\n')?'\n':''}${esc(draft??'')}</textarea>
    <div class="acts"><button class="btn ghost" type="button" data-rv-revise="${which}"${off?' disabled':''}>Revise</button></div>
    <p class="mut">Changes wording, order and length only. Facts still come from your evidence, and the truth check runs again.</p>${latest}</div>`;
  },
@@ -43,10 +43,13 @@ if(typeof renderResult==='function'){
  };
 
  const baseRenderResult=renderResult;
+ let renderedPostingId;
  renderResult=function(record){
-  const active=document.activeElement,typing=active&&/^rv-fix-/.test(active.id)?[active.id,active.selectionStart,active.selectionEnd]:null;
+  const active=document.activeElement;
+  const typing=active&&/^rv-fix-/.test(active.id)?[renderedPostingId,active.id,active.selectionStart,active.selectionEnd]:null;
   baseRenderResult(record);
-  if(typing){const box=document.getElementById(typing[0]);if(box){box.focus();box.setSelectionRange(typing[1],typing[2])}}
+  renderedPostingId=record?._id;
+  if(typing&&typing[0]===renderedPostingId){const box=document.getElementById(typing[1]);if(box){box.focus();box.setSelectionRange(typing[2],typing[3])}}
   const article=$('#result article.result');
   if(!article)return;
   const stories=DocFeatures.storiesSection(record,{applied:DF_APPLIED,off:!!OP});
@@ -76,13 +79,16 @@ if(typeof renderResult==='function'){
   if(!button||button.disabled||OP||!CUR)return;
   const doc=button.dataset.rvRevise;
   const payload={kind:doc?'revise':'stories',postingId:CUR._id};
+  const key=doc?dfKey(payload.postingId,doc):null;
+  let submittedDraft;
   if(doc){
-   const feedback=$('#rv-fix-'+doc).value.trim();
+   submittedDraft=$('#rv-fix-'+doc).value;
+   const feedback=submittedDraft.trim();
    if(!feedback){toast('Write what should change first.',true);return}
    Object.assign(payload,{doc,feedback});
   }
   startOp(payload.kind,payload.postingId,null);
-  try{await pcSubmit(payload);if(doc)DF_DRAFTS.delete(dfKey(payload.postingId,doc))}
+  try{await pcSubmit(payload);if(doc&&DF_DRAFTS.get(key)===submittedDraft)DF_DRAFTS.delete(key)}
   catch(error){toast(error.message,true)}
   finally{
    if(OP)endOp();

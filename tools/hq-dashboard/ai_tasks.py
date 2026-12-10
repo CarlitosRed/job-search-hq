@@ -1221,18 +1221,17 @@ class Tasks:
             while not self.stop_event.wait(0.2):
                 while not self.stop_event.is_set() and (claimed:=self.claim()):
                     key=claimed['id']
-                    if self.stop_event.is_set():
-                        # stop() may already have read the worker list: hand the task back instead of starting it.
-                        with self.lock,self.connect() as db,db:
-                            db.execute("UPDATE tasks SET status='queued',started=NULL WHERE id=? AND status='running'",(key,))
-                        break
                     worker=threading.Thread(target=self._run_thread,args=(claimed,),
                                             name='hq-career-task',daemon=True)
-                    with self.lock:
-                        self.running.add(key)
-                        self.workers=[thread for thread in self.workers if thread.is_alive()]+[worker]
                     try:
-                        worker.start()
+                        with self.lock:
+                            if self.stop_event.is_set():
+                                with self.connect() as db,db:
+                                    db.execute("UPDATE tasks SET status='queued',started=NULL WHERE id=? AND status='running'",(key,))
+                                break
+                            self.running.add(key)
+                            worker.start()
+                            self.workers=[thread for thread in self.workers if thread.is_alive()]+[worker]
                     except Exception as error:
                         with self.lock:
                             self.running.discard(key)
@@ -1244,10 +1243,12 @@ class Tasks:
     def stop(self):
         # Running tasks finish (10 s budget in all) so their results and files are not left half written.
         deadline=time.monotonic()+10
-        self.stop_event.set()
-        if self.thread:
-            self.thread.join(timeout=2)
         with self.lock:
+            self.stop_event.set()
+            dispatcher=self.thread
             workers=list(self.workers)
+        if dispatcher and dispatcher.ident is not None:
+            dispatcher.join(timeout=2)
         for worker in workers:
-            worker.join(timeout=max(0,deadline-time.monotonic()))
+            if worker.ident is not None:
+                worker.join(timeout=max(0,deadline-time.monotonic()))

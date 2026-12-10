@@ -102,7 +102,9 @@ def run_cli(prompt, schema, folder=None, images=(), timeout=600):
                                timeout=timeout,
                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
     if completed.returncode or not output.exists():
-        _raise_usage_limit('Codex', completed.stderr or '', completed.stdout or '')
+        errors = (line for stream in (completed.stderr, completed.stdout)
+                  for line in (stream or '').splitlines() if line.startswith('ERROR:'))
+        _raise_usage_limit('Codex', *errors)
         raise RuntimeError('Codex could not finish. Check its login, usage limit or local permissions. '
                            'No permission bypass was used.')
     if output.stat().st_size > 262144:
@@ -176,9 +178,15 @@ def claude_envelope(prompt, schema, timeout=600, *, model=None, max_turns=None, 
         envelope = json.loads(completed.stdout or '')
     except ValueError:
         envelope = None
+    if isinstance(envelope, dict) and envelope.get('api_error_status') == 429:
+        raise UsageLimitError('Claude reached its usage limit. HQ will try again later.')
     if completed.returncode or (isinstance(envelope, dict) and envelope.get('is_error')):
-        details = (str(envelope.get('result', '')), str(envelope.get('errors', []))) if isinstance(
-            envelope, dict) else (completed.stdout or '',)
+        if isinstance(envelope, dict):
+            details = (str(envelope.get('result', '')), str(envelope.get('errors', [])))
+            if re.search(r'session limit', '\n'.join(details), re.I):
+                raise UsageLimitError('Claude reached its usage limit. HQ will try again later.')
+        else:
+            details = (completed.stdout or '',)
         _raise_usage_limit('Claude', completed.stderr or '', *details)
     if isinstance(envelope, dict) and envelope.get('subtype') == 'error_max_structured_output_retries':
         raise ValueError('Claude answered, but not in the agreed shape.')
