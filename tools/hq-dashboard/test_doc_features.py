@@ -315,17 +315,20 @@ class Parallel(Base):
             self.analyze()
 
     def test_two_tasks_overlap_and_the_limit_holds(self):
-        running, peak = [0], [0]
+        running, peak, seen = [0], [0], []
         gate = threading.Barrier(2, timeout=5)
 
         def slow(prompt, kind):
             with self.lock:
                 running[0] += 1
                 peak[0] = max(peak[0], running[0])
-            try:
-                gate.wait()
-            except threading.BrokenBarrierError:
-                pass
+                waits = len(seen) < 2
+                seen.append(kind)
+            if waits:  # only the first two meet: they can only meet if they run at the same time
+                try:
+                    gate.wait()
+                except threading.BrokenBarrierError:
+                    pass
             time.sleep(0.2)
             with self.lock:
                 running[0] -= 1
