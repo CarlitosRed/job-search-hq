@@ -416,5 +416,37 @@ class Parallel(Base):
                 ai.Tasks(self.state, bank_loader=lambda: BANK, max_parallel=bad)
 
 
+class ReviewFixes(Base):
+    """Claude review of the first build (2026-12-09)."""
+
+    def test_stop_waits_for_running_task_threads(self):
+        release = threading.Event()
+
+        def slow(prompt, kind):
+            release.wait(0.5)
+            return Parallel.analysis(self, prompt, kind)
+        self.answers = [slow]
+        key = self.submit(kind='analyze', posting={'text': 'Fictional posting requirements. ' * 10}, images=[])
+        self.tasks.start()
+        end = time.monotonic() + 5
+        while self.task(key)['status'] != 'running' and time.monotonic() < end:
+            time.sleep(0.05)
+        self.tasks.stop()
+        self.assertEqual(self.task(key)['status'], 'done')
+        self.assertFalse([t for t in threading.enumerate() if t.name == 'hq-career-task'])
+
+    def test_only_a_clear_limit_message_counts_as_a_usage_limit(self):
+        seam = importlib.util.spec_from_file_location('doc_features_seam', HERE / 'ai_seam.py')
+        module = importlib.util.module_from_spec(seam)
+        seam.loader.exec_module(module)
+        for text in ('tokens used\n1,429', 'error: exit 429 lines', 'quota of tests: 3'):
+            with self.subTest(text=text):
+                module._raise_usage_limit('Codex', text)
+        for text in ("You've hit your usage limit.", 'Rate limit reached', '429 Too Many Requests',
+                     'insufficient_quota: quota exceeded'):
+            with self.subTest(text=text), self.assertRaises(module.UsageLimitError):
+                module._raise_usage_limit('Codex', text)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -20,6 +20,9 @@ assert.match(DF.reviseBox('letter',{_id:'p1',fit:{cover_letter_markdown:'Dear'}}
 assert.doesNotMatch(DF.reviseBox('letter',{_id:'p1',fit:{cover_letter_markdown:'Dear'}},{}),/Revised/);
 assert.match(DF.reviseBox('cv',cvRecord,{off:true}),/data-rv-revise="cv" disabled/);
 assert.equal(DF.reviseBox('cv',{_id:'p1',fit:{}},{}),'');
+// Typed feedback survives a redraw: the caller passes it back in, escaped.
+assert.match(DF.reviseBox('cv',cvRecord,{draft:'Shorter <b>'}),/<textarea[^>]*>Shorter &lt;b&gt;<\/textarea>/);
+assert.match(DF.reviseBox('cv',cvRecord,{}),/<textarea[^>]*><\/textarea>/);
 assert.equal(DF.reviseBox('report',cvRecord,{}),'');
 
 // Stories: the button only for a linked applied job, stories listed with STAR parts and evidence names, not codes.
