@@ -214,7 +214,10 @@ html[data-sidebar="collapsed"] .footer-status .pc-signout::before{left:6px;right
 
 /* layout */
 main{flex:1 0 auto;width:100%;max-width:100%;margin:0;padding:20px 28px 48px}
-@media (min-width:901px){body[data-view="board"] main{padding:20px 10px 48px}}
+@media (min-width:901px){
+ body[data-view="board"] .app-canvas{margin-inline-end:0}
+ body[data-view="board"] main{--board-inset:10px;padding-inline:var(--board-inset)}
+}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);padding:20px 22px}
 .panel h2{font-size:15px;font-weight:600;margin:0;letter-spacing:-.015em;color:var(--ink)}
 .panel-h{display:flex;align-items:center;gap:10px;margin-bottom:14px}
@@ -560,6 +563,10 @@ html.no-anim #sk text,html.no-anim #sk [data-col] text,html.no-anim #sk [data-ro
 
 /* kanban columns grid */
 .board-cols{display:grid;grid-auto-flow:column;grid-auto-columns:280px;gap:8px;align-items:start;width:100%;overflow-x:auto;overscroll-behavior-x:contain;padding:4px 3px 12px}
+@media (min-width:901px){
+ /* Let the columns use the full canvas width. Column padding already separates the cards. */
+ .board-cols{width:calc(100% + 2 * var(--board-inset));margin-inline:calc(-1 * var(--board-inset));gap:0;padding-inline-start:0}
+}
 @media (max-width:640px){.board-cols{grid-auto-columns:84vw}}
 @media (pointer:coarse){
  .board-cols{scroll-snap-type:x mandatory;scroll-padding-inline:3px}
@@ -580,6 +587,7 @@ body.is-dragging .board .col.over{border-color:var(--blue)}
 
 /* bcard - elongated Kanban cards with clear whitespace & typography hierarchy */
 .board .bcard{position:relative;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:14px 14px 13px;box-shadow:var(--shadow);display:flex!important;flex-direction:column!important;gap:9px!important;height:auto!important;min-height:auto!important;align-self:auto!important;justify-content:flex-start!important;cursor:grab;user-select:none;transition:transform .15s ease,box-shadow .15s ease,border-color .15s ease}
+@media (min-width:901px){.board .bcard{padding-inline:6px}}
 :root:not([data-theme="light"]) .board .bcard{background:var(--card,#15181f);border-color:var(--line,#232834);box-shadow:var(--shadow)}
 .board .bcard:hover{transform:translateY(-1px);box-shadow:var(--float-shadow);border-color:color-mix(in srgb,var(--ink) 22%,var(--line))}
 .board .bcard:has(.bcard-move-menu:not([hidden])){transform:none;transition:none}
