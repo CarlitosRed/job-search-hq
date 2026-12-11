@@ -1,0 +1,26 @@
+name: Feature request
+description: Suggest an improvement
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what gets in the way?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: What would you like to happen? Sketches welcome.
+    validations:
+      required: true
+  - type: checkboxes
+    id: rules
+    attributes:
+      label: Fit with the project
+      options:
+        - label: It keeps data on the user's own PC
+        - label: It does not apply to jobs or send messages on the user's behalf
+        - label: It does not add claims to a CV that the user's evidence does not support
