@@ -94,7 +94,7 @@ a{color:var(--blue-ink)}
 .logo svg{width:16px;height:16px}
 .brand:hover .logo{transform:scale(1.02)}
 .brand:active .logo{transform:scale(.96)}
-.brand h1{font-family:var(--font-display);font-size:15px;margin:0;letter-spacing:-.02em;line-height:1.2;font-weight:700;white-space:nowrap;color:var(--ink)}
+.brand-name{font-family:var(--font-display);font-size:15px;margin:0;letter-spacing:-.02em;line-height:1.2;font-weight:700;white-space:nowrap;color:var(--ink)}
 .right{grid-column:3;display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0;width:100%;justify-self:end}
 .actions{display:flex;align-items:center;gap:4px;flex:none}
 .actions .btn,.actions #themeBtn{height:32px;border-radius:8px}
@@ -103,7 +103,7 @@ a{color:var(--blue-ink)}
 .actions #addbtn svg{width:14px;height:14px}
 @media (min-width:901px) and (max-width:1100px){
  .top-in{gap:8px;padding-inline:12px}
- .brand h1{overflow:hidden;text-overflow:ellipsis}
+ .brand-name{overflow:hidden;text-overflow:ellipsis}
 }
 
 /* theme toggle button */
@@ -248,17 +248,26 @@ main{flex:1 0 auto;width:100%;max-width:100%;margin:0;padding:20px 28px 48px}
 :root:not([data-theme="light"]) .tile{background:var(--card);border-color:var(--line);box-shadow:var(--shadow)}
 :root:not([data-theme="light"]) .tile:hover,:root:not([data-theme="light"]) .tile:focus-visible{background:color-mix(in srgb,var(--tc) 5%,var(--card));border-color:color-mix(in srgb,var(--tc) 55%,var(--line));box-shadow:var(--float-shadow)}
 
-.tile-head{display:flex;align-items:center;justify-content:space-between;gap:4px;width:100%}
-.tile-lbl{font-size:9.5px;font-weight:600;text-transform:uppercase;letter-spacing:0.025em;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile-head{container-type:inline-size;display:flex;align-items:center;justify-content:space-between;gap:4px;width:100%}
+.tile-lbl{min-width:0;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:0.025em;color:var(--mute);overflow-wrap:anywhere}
 .tile-ico{width:14px;height:14px;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;color:var(--tc);opacity:0.85;transition:transform .18s ease,opacity .18s ease}
 .tile-ico svg{width:12.5px;height:12.5px;stroke-width:2.2}
+@container (max-width:82px){
+ .tile-lbl{text-transform:none;letter-spacing:0}
+ .tile-ico{display:none}
+}
 
 .tile-val{display:flex;align-items:baseline;gap:4px;margin:1px 0}
 .tile-val .num{font-size:25px;font-weight:700;color:var(--ink);line-height:1;letter-spacing:-0.02em;font-variant-numeric:tabular-nums;font-family:var(--font-body)}
 
-.tile-foot{display:flex;align-items:center;gap:4px;font-size:10px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:auto}
-.tile-trend{font-weight:600;font-variant-numeric:tabular-nums;color:var(--tc);font-size:10px;flex-shrink:0}
-.tile-note{color:var(--mute);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px}
+.tile-foot{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;margin-top:auto;font-size:12px;color:var(--mute)}
+.tile-trend{font-weight:600;font-variant-numeric:tabular-nums;color:var(--tc)}
+.tile-note{overflow-wrap:anywhere}
+.tile[data-tile="review"] .tile-trend{color:var(--conn-wish)}
+.tile[data-tile="apply"] .tile-trend{color:var(--conn-ready)}
+.tile[data-tile="applied"] .tile-trend{color:var(--conn-applied)}
+.tile[data-tile="offer"] .tile-trend{color:var(--conn-offer)}
+:root:not([data-theme="light"]) .tile[data-tile="tracked"] .tile-trend{color:var(--tc-skipped)}
 
 .tile[data-tile="all"]{--tc:var(--tc-all)}
 .tile[data-tile="wish"]{--tc:var(--tc-wish)}
@@ -324,7 +333,7 @@ main{flex:1 0 auto;width:100%;max-width:100%;margin:0;padding:20px 28px 48px}
 
 /* Time filter buttons inside left chart card */
 .ov-time-filters{display:inline-flex;align-items:center;background:var(--soft);border-radius:var(--r-sm);padding:2px;gap:2px}
-.ov-time-btn{border:0;background:transparent;color:var(--mute);padding:3px 9px;border-radius:6px;font-size:11.5px;font-weight:600;cursor:pointer;transition:background .15s,color .15s}
+.ov-time-btn{border:0;background:transparent;color:var(--mute);padding:3px 9px;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;transition:background .15s,color .15s}
 .ov-time-btn:hover{color:var(--ink)}
 .ov-time-btn.active{background:var(--card);color:var(--ink);box-shadow:none}
 
@@ -363,10 +372,9 @@ main{flex:1 0 auto;width:100%;max-width:100%;margin:0;padding:20px 28px 48px}
 
 .ov-panel-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
 .ov-panel-title-group{display:flex;align-items:center;gap:8px}
-.ov-pill-badge{background:#a78bfa;color:#fff;border-radius:999px;padding:1px 8px;font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums}
-:root[data-theme="light"] .ov-pill-badge{background:#7c3aed}
+.ov-pill-badge{background:#a78bfa;color:#15181f;border-radius:999px;padding:1px 8px;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
+:root[data-theme="light"] .ov-pill-badge:not(.g){background:#7c3aed;color:#fff}
 .ov-pill-badge.g{background:var(--green)}
-.ov-pill-badge.r{background:#a78bfa}
 .ov-arrow-btn{background:transparent;border:0;color:var(--mute);font-size:16px;cursor:pointer;padding:4px 8px;border-radius:6px;transition:color .15s,transform .15s}
 .ov-arrow-btn:hover{color:var(--ink);transform:translateX(2px)}
 
@@ -426,7 +434,7 @@ main{flex:1 0 auto;width:100%;max-width:100%;margin:0;padding:20px 28px 48px}
 .rc-guide-dot{position:absolute;width:11px;height:11px;border-radius:50%;background:var(--ink);border:2.5px solid var(--card);box-shadow:0 0 10px currentColor,0 2px 6px rgba(0,0,0,0.4);transform:translate(-50%,-50%);pointer-events:none;opacity:0;transition:opacity .12s ease;z-index:20}
 
 .rc-metric-legend{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:2px 0 10px 0}
-.rc-legend-pill{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;background:var(--soft);border:1px solid transparent;color:var(--mute);font-size:11px;font-weight:600;cursor:pointer;transition:background .15s,color .15s,border-color .15s,box-shadow .15s;user-select:none}
+.rc-legend-pill{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;background:var(--soft);border:1px solid transparent;color:var(--mute);font-size:12px;font-weight:600;cursor:pointer;transition:background .15s,color .15s,border-color .15s,box-shadow .15s;user-select:none}
 .rc-legend-pill:hover,.rc-legend-pill.active{background:var(--card);border-color:var(--line);color:var(--ink);box-shadow:0 1px 4px rgba(0,0,0,0.08)}
 .rc-legend-pill b{margin-left:3px;font-weight:700;color:var(--ink);font-variant-numeric:tabular-nums}
 .rc-legend-pill .dot{width:7.5px;height:7.5px;border-radius:50%;flex-shrink:0}
@@ -434,19 +442,19 @@ main{flex:1 0 auto;width:100%;max-width:100%;margin:0;padding:20px 28px 48px}
 .rc-floating-tooltip{position:absolute;z-index:70;opacity:0;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 14px;box-shadow:0 12px 32px rgba(0,0,0,0.4),0 2px 6px rgba(0,0,0,0.2);pointer-events:none;transition:opacity .15s ease;width:min(270px,100%);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
 :root[data-theme="light"] .rc-floating-tooltip{background:rgba(255,255,255,0.95);box-shadow:0 12px 28px rgba(0,0,0,0.12),0 2px 6px rgba(0,0,0,0.06)}
 .rc-tip-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid var(--line)}
-.rc-tip-date{font-size:11.5px;font-weight:700;color:var(--ink);font-family:var(--font-display)}
-.rc-tip-total{font-size:10.5px;font-weight:600;color:var(--mute);background:var(--soft);padding:2px 6px;border-radius:6px;font-variant-numeric:tabular-nums}
+.rc-tip-date{font-size:12px;font-weight:700;color:var(--ink);font-family:var(--font-display)}
+.rc-tip-total{font-size:12px;font-weight:600;color:var(--mute);background:var(--soft);padding:2px 6px;border-radius:6px;font-variant-numeric:tabular-nums}
 .rc-tip-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px 14px}
-.rc-tip-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:var(--ink2)}
+.rc-tip-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--ink2)}
 .rc-tip-k{display:flex;align-items:center;gap:6px;white-space:nowrap}
 .rc-tip-k .dot{width:7px;height:7px;border-radius:50%;flex-shrink:0}
-.rc-tip-v{font-size:11.5px;font-weight:700;color:var(--ink);font-variant-numeric:tabular-nums;margin-left:4px}
+.rc-tip-v{font-size:12px;font-weight:700;color:var(--ink);font-variant-numeric:tabular-nums;margin-left:4px}
 #sk{
  --tc-all:var(--ink);--tc-tracked:var(--mute);--tc-review:var(--mute);--tc-apply:var(--mute);--tc-skipped:var(--mute);--tc-applied:var(--mute);--tc-interview:var(--mute);--tc-offer:var(--green);--tc-rejected:var(--red);--tc-other:var(--mute);
  --conn-tracked:var(--mute);--conn-review:var(--mute);--conn-apply:var(--mute);--conn-skipped:var(--mute);--conn-applied:var(--mute);--conn-interview:var(--mute);--conn-offer:var(--green);--conn-rejected:var(--red);--conn-other:var(--mute);--conn-zero:var(--mute);
 }
 /* sankey - fine lines & tree branching animation */
-.sk-wrap{overflow-x:hidden;margin:0;padding:4px 0;width:100%}
+.sk-wrap{container-type:inline-size;overflow-x:hidden;margin:0;padding:4px 0;width:100%}
 #sk{width:100%;max-width:960px;height:auto;display:block;margin:0 auto}
 #sk.compact{max-width:360px;margin:0 auto}
 #sk .lnk-wrap{outline:none}
@@ -455,11 +463,16 @@ main{flex:1 0 auto;width:100%;max-width:100%;margin:0;padding:20px 28px 48px}
 #sk .lnk[data-tier="1"]{animation-delay:.46s}
 #sk .lnk[data-tier="2"]{animation-delay:.86s}
 #sk .lnk[data-tier="3"]{animation-delay:1.26s}
-#sk text{font-size:13.5px;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:4px;stroke-linejoin:round;user-select:none}
+#sk text{font-size:14px;fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:4px;stroke-linejoin:round;user-select:none}
 #sk.compact text{font-size:13.5px;stroke-width:3.5px}
 #sk text.v{font-weight:700}
-#sk .p{fill:var(--mute);font-size:12.5px}
+#sk .p{fill:var(--mute)}
 #sk.compact .p{font-size:13px}
+/* Keep the labels readable when the SVG viewBox is scaled down to fit the card. */
+@container (max-width:840px){#sk:not(.compact) text{font-size:16px}}
+@container (max-width:760px){#sk:not(.compact) text{font-size:19px}}
+@container (max-width:280px){#sk.compact text,#sk.compact .p{font-size:15px}}
+@container (max-width:240px){#sk.compact text,#sk.compact .p{font-size:18px}}
 #sk .nd{cursor:default}
 #sk .nd-dot{transform-box:fill-box;transform-origin:center;transition:r .22s cubic-bezier(.34,1.56,.64,1),filter .22s ease}
 #sk .nd[data-col="0"] .nd-dot,#sk .nd[data-row="0"] .nd-dot{animation:popDot .42s cubic-bezier(.34,1.56,.64,1) .02s both}
@@ -553,7 +566,7 @@ html.no-anim #sk text,html.no-anim #sk [data-col] text,html.no-anim #sk [data-ro
 .bpill-toggle{background:var(--soft);border-color:var(--line);color:var(--ink);cursor:pointer}
 .bpill-toggle input{margin:0;accent-color:var(--blue)}
 
-.bpill-closed-btn{display:inline-flex;align-items:center;gap:6px;background:transparent;border:1px solid var(--line);border-radius:var(--r-sm,10px);padding:4px 10px;font-size:12px;font-weight:600;color:var(--mute);cursor:pointer;transition:all .15s ease}
+.bpill-closed-btn{display:inline-flex;align-items:center;gap:6px;background:transparent;border:1px solid var(--line);border-radius:var(--r-sm,10px);padding:4px 10px;font-size:12px;font-weight:600;color:var(--mute);cursor:pointer;transition:background .15s ease,border-color .15s ease,color .15s ease}
 .bpill-closed-btn:hover{background:var(--soft);color:var(--ink);border-color:color-mix(in srgb,var(--ink) 25%,var(--line))}
 .bpill-closed-btn.active{background:color-mix(in srgb,var(--red) 12%,transparent);border-color:var(--red);color:var(--red)}
 
@@ -630,7 +643,7 @@ body.is-dragging .board .col.over{border-color:var(--blue)}
 
 /* move button & dropdown */
 .bcard-move-wrap{position:relative;flex-shrink:0}
-.bcard-move-btn{display:inline-flex;align-items:center;gap:2px;background:transparent;border:none;padding:2px 4px;margin:-2px -4px;font-family:var(--font-body);font-size:11px;font-weight:600;color:var(--blue,#0284c7);cursor:pointer;border-radius:5px;transition:background .15s ease,color .15s ease}
+.bcard-move-btn{display:inline-flex;align-items:center;gap:2px;min-height:32px;background:transparent;border:none;padding:2px 4px;margin:-7px -4px;font-family:var(--font-body);font-size:11px;font-weight:600;color:var(--blue,#0284c7);cursor:pointer;border-radius:5px;transition:background .15s ease,color .15s ease}
 :root:not([data-theme="light"]) .bcard-move-btn{color:var(--blue-ink,#a9c1ff)}
 .bcard-move-btn:hover{background:color-mix(in srgb,var(--blue) 12%,transparent)}
 .bcard-move-btn:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
@@ -885,7 +898,7 @@ kbd{border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;paddi
  body{overflow-x:clip}
  .top-in{padding:8px 12px;gap:8px;display:flex;flex-wrap:wrap;align-items:center}
  .brand{order:0;flex:1 1 0;min-width:0;max-width:100%}
- .brand h1{font-size:14.5px;min-width:0;overflow:hidden;text-overflow:ellipsis}
+ .brand-name{font-size:14.5px;min-width:0;overflow:hidden;text-overflow:ellipsis}
  .right{order:1;width:auto;flex:0 0 auto;display:flex;align-items:center}
  .actions{gap:2px}
  .search[hidden]{display:flex!important;visibility:hidden}.actions .btn{align-self:center}
@@ -946,6 +959,13 @@ html{overflow-y:scroll;scrollbar-gutter:stable}
 
 /* Desktop stage tiles share one row, including Other when present. */
 @media (min-width:901px){.ov-tiles{grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);grid-template-columns:none}}
+@media (min-width:901px) and (max-width:1180px){.ov-tiles .tile{padding-inline:7px}}
+@media (min-width:901px){
+ .top-in{padding-block:7px}
+ .top .brand,.top .actions .btn{min-height:36px}
+ .sidebar-head{padding-block:0 2px}
+ .sidebar-toggle{height:36px}
+}
 .tile b{position:relative;display:block;height:36px;line-height:1;perspective:600px;transform-style:preserve-3d}
 .tile b .num,.tile b .pct{position:absolute;left:0;top:0;width:100%;height:100%;display:flex;align-items:center;letter-spacing:-.02em;font-variant-numeric:tabular-nums;transform-style:preserve-3d;backface-visibility:hidden;will-change:transform,opacity}
 .tile b .num{font-size:28px;font-weight:700;line-height:1;color:var(--tc,var(--ink));z-index:2;transform-origin:50% 100%;transform:translateZ(10px) rotateX(0deg);transition:transform .42s cubic-bezier(0.2,0.8,0.2,1),opacity .32s ease}
@@ -989,7 +1009,7 @@ html{overflow-y:scroll;scrollbar-gutter:stable}
 </style></head><body><script>try{const p=new URLSearchParams(location.search);const t=p.get("theme")||localStorage.getItem("hqTheme");if(t==="light"||t==="dark"){document.documentElement.dataset.theme=t;localStorage.setItem("hqTheme",t)}if(p.has("noanim"))document.documentElement.classList.add("no-anim");const sb=localStorage.getItem("jshq.sidebar");document.documentElement.dataset.sidebar=sb==="collapsed"?"collapsed":"expanded"}catch(e){}</script>
 <header class="top"><div class="top-in">
  <button class="brand" type="button" aria-label="Job Search HQ - Overview" title="Go to Overview"><div class="logo"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 13h18"/></svg></div>
-  <h1>Job Search HQ</h1></button>
+  <span class="brand-name">Job Search HQ</span></button>
  <label class="search" id="appSearch" title="Search"><span class="sr">Search company or role</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="q" type="search" placeholder="Search jobs…" autocomplete="off"></label>
  <div class="right">
   <div class="actions">
@@ -1561,7 +1581,7 @@ function sankey(js,C,phone=innerWidth<960){
   out+=`<g class="nd" data-key="${key}" data-${phone?"row":"col"}="${TIERS[key]}" data-n="${n}" data-tip="<b>${s.label}</b><br>${n} job${n===1?"":"s"} · ${pct} of all jobs">
   <circle cx="${p.cx}" cy="${p.cy}" r="${dotR+10}" fill="transparent"/>
   <circle class="nd-dot" cx="${p.cx}" cy="${p.cy}" r="${dotR}" style="fill:${col};color:${col}"/>
-  <text x="${lx}" y="${ly}" text-anchor="middle"><tspan x="${lx}"><tspan class="v" font-weight="700">${n}</tspan> <tspan class="p">${pct}</tspan></tspan><tspan x="${lx}" dy="16">${s.label}</tspan></text></g>`;
+  <text x="${lx}" y="${ly}" text-anchor="middle"><tspan x="${lx}"><tspan class="v" font-weight="700">${n}</tspan> <tspan class="p">${pct}</tspan></tspan><tspan x="${lx}" dy="1.15em">${s.label}</tspan></text></g>`;
  });
  return`<svg id="sk" class="${phone?"compact":""}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Job search flow: ${nodes.map(s=>C[s.id]+" "+s.label+" ("+f1(C.pct[s.id])+")").join(", ")}. ${note}">${out}</svg>`;
 }
@@ -1686,7 +1706,7 @@ function overviewHeader(){
  return`<div class="ov-wrap">
  <div class="ov-header">
   <div class="ov-title-wrap">
-   ${showGreeting?`<h1 class="ov-greeting">${greetingText()}</h1>`:""}
+   <h1 class="ov-greeting">${showGreeting?greetingText():"Overview"}</h1>
    <div class="ov-meta-line"><span class="ov-crumb">Overview</span><span class="ov-meta-sep" aria-hidden="true">·</span><p class="ov-subtitle">Job search at a glance</p></div>
   </div>
  </div>
@@ -1696,12 +1716,13 @@ function overviewHeader(){
 function overview(js){const C=counts(js);
  const appliedN=C.sent;
  const SUB=Object.fromEntries(STAGES.map(s=>[s.id,s.means||"Unrecognised status"]));
+ const captions={all:`${C.sent} sent`,tracked:"Saved for later",review:"Review fit",apply:"Prepare CV",other:"Unknown status"};
  const T=[[C.total,"All jobs",`${C.sent} application${C.sent===1?"":"s"} so far`,"--ink","all"],...BUCKETS.filter(([k])=>k!=="other"||C.other).map(([k,l,col])=>[C[k],l,`${f1(C.pct[k])} · ${SUB[k]}`,col,k])];
  const att=js.filter(j=>attention(j));
  const why=attention;
  const listJobs=js.slice().sort(bestFitFirst).slice(0,4);
  return`${overviewHeader()}
- <section class="tiles ov-tiles" aria-label="Summary of job stages. Each job counts once by its current status.">${T.map(t=>{const pct=t[4]==="all"?"100%":f1(C.pct[t[4]]);const col=OVERVIEW_COLORS[t[4]]||`var(${t[3]})`;const ico=TILE_ICONS[t[4]]||"";const note=t[4]==="all"?t[2]:(SUB[t[4]]||t[2]);return`<button class="tile ${t[4]==="all"?"total":""}" style="--tc:${col}" data-tile="${t[4]}" data-n="${t[0]}" data-pct="${pct}"><div class="tile-head"><span class="tile-lbl">${t[1]}</span><span class="tile-ico" aria-hidden="true">${ico}</span></div><div class="tile-val"><span class="num">${t[0]}</span></div><div class="tile-foot"><span class="tile-trend">${t[4]==="all"?"":pct}</span><span class="tile-note">${note}</span></div></button>`}).join("")}</section>
+ <section class="tiles ov-tiles" aria-label="Summary of job stages. Each job counts once by its current status.">${T.map(t=>{const pct=t[4]==="all"?"100%":f1(C.pct[t[4]]);const col=OVERVIEW_COLORS[t[4]]||`var(${t[3]})`;const ico=TILE_ICONS[t[4]]||"";const note=t[4]==="all"?t[2]:(SUB[t[4]]||t[2]);return`<button class="tile ${t[4]==="all"?"total":""}" style="--tc:${col}" data-tile="${t[4]}" data-n="${t[0]}" data-pct="${pct}"><div class="tile-head"><span class="tile-lbl">${t[1]}</span><span class="tile-ico" aria-hidden="true">${ico}</span></div><div class="tile-val"><span class="num">${t[0]}</span></div><div class="tile-foot"><span class="tile-trend">${t[4]==="all"?"":pct}</span><span class="tile-note" title="${esc(note)}">${esc(captions[t[4]]||note)}</span></div></button>`}).join("")}</section>
  <section class="panel chart-carousel" aria-label="Overview charts" aria-roledescription="carousel">
   <div class="chart-nav" role="group" aria-label="Choose a chart">
    <div class="chart-switch" data-active="${overviewChart}" role="group" aria-label="Chart switcher">
@@ -1835,7 +1856,7 @@ function board(js){const so=sorter();
  return`<div class="board" role="list">
   <div class="board-top-bar">
    <div class="board-top-left">
-    <h2 class="board-title">Application pipeline</h2>
+    <h1 class="board-title">Application pipeline</h1>
     <p class="board-sub">Move each role forward and keep its next step in view.</p>
     <div class="board-hint-line">Drag a role to update its stage</div>
    </div>
@@ -1867,6 +1888,7 @@ function listView(js){
  const sel=S.sel&&byKey(S.sel);
  const chips=filterChips();
  return`<div class="list-view-wrap">
+ <h1 class="board-title">Job list</h1>
  <div class="list-controls">
   <div class="list-toolbar" role="toolbar" aria-label="List filters">
    <div class="list-views" role="group" aria-label="Job views">${Object.entries(JOB_VIEWS).map(([id,label])=>`<button class="pref-pill" data-jv="${id}" aria-pressed="${S.jobView===id}">${label}<span class="n">${D.jobs.filter(j=>matches(j,"jobView")&&inJobView(j,id)).length}</span></button>`).join("")}</div>
@@ -2114,7 +2136,7 @@ function renderInner(){const js=filtered();$$(".seg button").forEach(b=>b.setAtt
  if(S.view==="overview")m.innerHTML=D.jobs.length&&!js.length?overviewHeader()+noMatch()+"</div>":overview(js);
  else if(S.view==="list")m.innerHTML=listView(js);
  else if(S.view==="board")m.innerHTML=(D.jobs.length?"":noJobs())+board(js);
- else m.innerHTML=contactsView();
+ else m.innerHTML='<h1 class="board-title">Contacts</h1>'+contactsView();
  if(scroll&&$(".board-cols"))$(".board-cols").scrollLeft=scroll;
  const nextList=$(".listcol");
  if(nextList&&listScroll)nextList.scrollTop=listScroll;

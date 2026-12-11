@@ -790,7 +790,7 @@ function renderFitChecksDraftView(){
  root.innerHTML=`<header class="fc-head">
   <div class="fc-head-t">
    <div class="fc-title-row">
-    <h2>Fit checks</h2>
+    <h1>Fit checks</h1>
     <span class="fc-draft-pill">Frontend Draft · Local Preview</span>
    </div>
    <p class="fc-sub">In-depth view of roles checked via “Check fit and create CV” and site-tailored CVs. Clicks in List are tracked locally until wired to a dedicated backend route.</p>
