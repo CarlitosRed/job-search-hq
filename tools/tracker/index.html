@@ -913,6 +913,8 @@ kbd{border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;paddi
  .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
  .app-sidebar .seg{gap:2px;padding:0 8px 8px}
  .app-sidebar .seg button{flex:1 1 auto;min-width:0;padding:7px 2px;gap:4px}
+ /* Keep label widths stable as selection moves between content-sized tabs. */
+ .app-sidebar .seg button[aria-selected=true]{font-weight:500}
  .app-sidebar .seg button span.l{font-size:12px}
  .app-sidebar .seg svg{display:none}
  .actions .btn .l,.actions #fbtn .l{display:none}
