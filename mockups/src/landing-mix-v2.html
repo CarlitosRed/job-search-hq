@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Job Search HQ</title>
+  <style>
+    :root {
+      --ink: #141c2c;
+      --muted: #595959;
+      --line: #dce1e8;
+      --blue: #215cdb;
+      --dark: #101827;
+      --warm: #f8f5ef;
+      font: 16px/1.5 system-ui, sans-serif;
+      color: var(--ink);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    a { color: inherit; }
+    h1, h2, h3, p, figure { margin: 0; }
+    h1, h2, h3 { line-height: 1.13; }
+    .wrap { width: min(1160px, calc(100% - 64px)); margin-inline: auto; }
+    .site-header { border-bottom: 1px solid var(--line); }
+    nav { min-height: 74px; justify-content: space-between; }
+    nav, .nav-links, .brand, .actions { display: flex; align-items: center; gap: 16px; }
+    .nav-links { gap: 26px; }
+    nav a, footer a { text-decoration: none; }
+    nav a:hover, footer a:hover { text-decoration: underline; }
+    .brand { font-size: 19px; font-weight: 750; gap: 11px; }
+    .brand-mark {
+      display: grid;
+      place-items: center;
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: var(--blue);
+      color: white;
+      font: 700 17px/1 Consolas, monospace;
+    }
+    .button {
+      display: inline-flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 48px;
+      padding: 10px 21px;
+      border: 1px solid transparent;
+      border-radius: 9px;
+      font-weight: 700;
+      text-decoration: none;
+    }
+    nav .button { min-height: 42px; padding-inline: 16px; }
+    .primary { background: var(--blue); color: white; }
+    .secondary { background: white; color: var(--ink); border-color: #c8d0dc; }
+    .hero { text-align: center; padding-block: 78px 58px; }
+    h1 { font-size: clamp(41px, 5vw, 72px); letter-spacing: -.06em; }
+    .intro { color: #475264; font-size: 22px; margin: 22px auto 25px; max-width: 660px; }
+    .actions { justify-content: center; flex-wrap: wrap; }
+    .trust { margin-top: 15px; font-size: 15px; color: var(--muted); }
+    .proof, .chips, .flow { margin: 0; padding: 0; list-style: none; display: grid; }
+    .proof, .chips { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+    .proof { margin-inline: auto; padding-bottom: 66px; }
+    .proof li { border: 1px solid var(--line); border-radius: 12px; padding: 23px 24px; }
+    .proof li::before {
+      content: "";
+      display: block;
+      width: 25px;
+      height: 3px;
+      margin-bottom: 15px;
+      background: var(--blue);
+    }
+    .proof h2 { font-size: 21px; }
+    .proof p { margin-top: 8px; color: #475264; }
+    .screens { border-top: 1px solid var(--line); padding-block: 48px 58px; }
+    h2 { font-size: clamp(32px, 3.1vw, 46px); letter-spacing: -.035em; }
+    .screen { margin-top: 22px; }
+    .screen img {
+      display: block;
+      width: 100%;
+      height: auto;
+      border: 1px solid #d4dce8;
+      border-radius: 12px;
+    }
+    figcaption { color: var(--muted); font-size: 15px; margin-top: 13px; }
+    .overview-notes {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      align-items: start;
+      gap: 24px;
+      margin-top: 16px;
+    }
+    .terminal {
+      border-radius: 12px;
+      margin: 0;
+      padding: 17px 22px 19px;
+      background: var(--dark);
+      color: #e1e9f5;
+      font: 15px/1.65 Consolas, monospace;
+      overflow: auto;
+    }
+    .terminal-title { display: flex; align-items: center; gap: 7px; margin-bottom: 11px; }
+    .terminal-title i { width: 8px; height: 8px; border-radius: 50%; background: #ff6b66; }
+    .terminal-title i:nth-child(2) { background: #f5be56; }
+    .terminal-title i:nth-child(3) { background: #54d398; }
+    .terminal samp { display: block; color: #79e6ad; font: inherit; }
+    .board-section { margin-top: 44px; }
+    .story { padding-block: 58px 62px; background: var(--warm); }
+    .story p { font-size: 18px; color: #475264; max-width: 750px; margin-top: 14px; }
+    .flow { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 29px; margin-block: 26px 18px; }
+    .flow li, .chips li { background: white; border: 1px solid #ddd9d1; border-radius: 10px; }
+    .flow li { position: relative; padding: 16px 18px; }
+    .flow li + li::before {
+      content: "→";
+      position: absolute;
+      left: -24px;
+      top: calc(50% - 14px);
+      color: var(--muted);
+      font-size: 18px;
+    }
+    .flow strong { display: block; margin-bottom: 3px; }
+    .flow li:last-child { background: var(--blue); color: white; border-color: var(--blue); }
+    .chips li { padding: 11px 15px; font-size: 15px; }
+    .chips li::before {
+      content: "";
+      display: inline-block;
+      margin-right: 9px;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #087b46;
+      vertical-align: 1px;
+    }
+    .closing { padding-block: 49px; background: var(--dark); color: white; text-align: center; }
+    .closing .actions { margin-top: 18px; }
+    footer { color: var(--muted); font-size: 13px; }
+    .footer-inner { display: flex; flex-wrap: wrap; gap: 8px 21px; padding-block: 21px; }
+    @media (max-width: 760px) {
+      .wrap { width: calc(100% - 36px); }
+      nav { flex-wrap: wrap; padding-block: 14px; }
+      .nav-links { gap: 12px; flex-wrap: wrap; }
+      .hero { padding-block: 52px 40px; }
+      .proof, .chips, .overview-notes { grid-template-columns: 1fr; }
+      .flow { grid-template-columns: 1fr; gap: 22px; }
+      .flow li + li::before { content: "↓"; left: 18px; top: -25px; }
+    }
+  </style>
+</head>
+<body id="top">
+  <header class="site-header">
+    <nav class="wrap" aria-label="Main navigation">
+      <a class="brand" href="#top"><span class="brand-mark" aria-hidden="true">&gt;_</span>Job Search HQ</a>
+      <div class="nav-links">
+        <a href="../../docs/design/README.md">Docs</a>
+        <a href="#">Changelog</a>
+        <a href="#">GitHub</a>
+        <a class="button primary" href="../../docs/design/try-it.md">Run it yourself</a>
+      </div>
+    </nav>
+  </header>
+  <main>
+    <section class="hero wrap">
+      <h1>Your job search,<br>with proof behind every claim.</h1>
+      <p class="intro">A self-hosted desk for leads, scores and AI drafts. Every claim in a draft traces to evidence you provide. You approve it.</p>
+      <div class="actions">
+        <a class="button primary" href="../../docs/design/try-it.md">Run it yourself</a>
+        <a class="button secondary" href="#">View on GitHub</a>
+      </div>
+      <p class="trust">Open source · MIT · Windows PC · your data stays on it</p>
+    </section>
+
+    <ul class="proof wrap" aria-label="Key features">
+      <li><h2>Evidence-checked drafts</h2><p>Drafts use claims you can back up with your own evidence files.</p></li>
+      <li><h2>Runs on your PC</h2><p>The tracker and its data live on the Windows PC where you run it.</p></li>
+      <li><h2>You decide what goes out</h2><p>Every draft waits for your review. You submit each application yourself.</p></li>
+    </ul>
+
+    <section class="screens wrap" aria-label="Product screenshots">
+      <h2>See your search at a glance</h2>
+      <figure class="screen">
+        <img src="landing-mix-overview-v2.png" alt="Overview tiles count fictional jobs by their current stage.">
+        <figcaption class="overview-notes">
+          <span>Overview · Fictional job records</span>
+          <div class="terminal" aria-label="Example local server startup">
+            <div class="terminal-title" aria-hidden="true"><i></i><i></i><i></i></div>
+            <code>PS&gt; python -I tools/hq-dashboard/server.py</code>
+            <samp>HQ listening only on 127.0.0.1:8770</samp>
+          </div>
+        </figcaption>
+      </figure>
+      <div class="board-section">
+        <h2>Track every stage</h2>
+        <figure class="screen">
+          <img src="landing-mix-board-v2.png" alt="Board crop showing fictional roles in Tracked, Review and Apply, with the next step for each role.">
+          <figcaption>Board · First three stages of the application pipeline</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="story">
+      <div class="wrap">
+        <h2>Built by two people</h2>
+        <p>Each of us directs a team of AI agents. We set the rules, have agents build and review each change, and decide what ships.</p>
+        <ol class="flow" aria-label="How a change ships">
+          <li><strong>Owner</strong>Sets the goal and rules</li>
+          <li><strong>Builder agent</strong>Writes tests, then code</li>
+          <li><strong>Reviewer agent</strong>Checks the diff against the rules</li>
+          <li><strong>Owner</strong>Reads and merges</li>
+        </ol>
+        <ul class="chips" aria-label="Project practices">
+          <li>Offline tests with fictional data</li>
+          <li>A second agent reviews each change</li>
+          <li>A person merges every PR</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="closing">
+      <div class="wrap">
+        <h2>Run your job search on your PC</h2>
+        <div class="actions">
+          <a class="button primary" href="../../docs/design/try-it.md">Run it yourself</a>
+          <a class="button secondary" href="#">View on GitHub</a>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <div class="footer-inner wrap">
+      <strong>Job Search HQ</strong>
+      <a href="../../LICENSE">MIT</a>
+      <a href="../../docs/design/README.md">Docs</a>
+      <a href="#">Changelog</a>
+      <a href="#">Security</a>
+      <a href="#">GitHub</a>
+    </div>
+  </footer>
+</body>
+</html>
