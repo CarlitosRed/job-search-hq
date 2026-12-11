@@ -3,7 +3,7 @@ import argparse
 from contextlib import closing, contextmanager
 import copy
 from datetime import date, datetime, timezone
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 import hashlib
 import importlib.util
 import json
@@ -35,7 +35,8 @@ PROMPT_VERSION = 'judge-prompt-4'
 SCHEMA_VERSION = 'judge-schema-2'
 RULE_VERSION = 'score-rules-2'
 PASS = 'qualification'
-ACTIONS = ('Apply now', 'Worth applying', 'Only with a reason', 'Worth a look', 'Skip')
+_score_actions = component('score_actions')
+ACTIONS, score_action = _score_actions.ACTIONS, _score_actions.score_action
 NOT_ENOUGH = 'Not enough about you yet'
 NO_TEXT = 'No posting text yet'
 KINDS = ('core', 'skill', 'years', 'licence', 'language', 'place', 'other')
@@ -90,13 +91,6 @@ REVIEW_SCHEMA = dict(SCHEMA, properties=dict(SCHEMA['properties'], review={
     'required': ['fit', 'reason', 'requirement'],
     'additionalProperties': False,
 }), required=[*SCHEMA['required'], 'review'])
-
-
-def score_action(raw, place='ok'):
-    score = float(Decimal(str(max(1, min(5, raw)))).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP))
-    for minimum, action in zip((4.5, 4.0, 3.5, 3.0, 1.0), ACTIONS):
-        if score >= minimum:
-            return score, 'Skip' if place == 'out' else action
 
 
 def years_text(theme):

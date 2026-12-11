@@ -1,6 +1,7 @@
 # Job source capabilities
 
-Checked 2026-12-06. Live checks used public, read-only requests. Limits in
+Baseline checked 2026-12-06. CHQ-45 provider checks ran on 2026-12-09.
+Live checks used public, read-only requests. Limits in
 this table are provider limits where documented. The engine has separate
 request budgets.
 
@@ -18,6 +19,11 @@ request budgets.
 | Greenhouse, Lever, Ashby | Individual employer board. Geographic eligibility is posting-specific. | Use dates returned by the board. No shared date-window parameter. Provider quotas unverified. | Public read APIs. Respect board-specific terms. [Greenhouse](https://developers.greenhouse.io/job-board.html), [Lever](https://github.com/lever/postings-api), [Ashby](https://developers.ashbyhq.com/docs/public-job-posting-api) |
 | Workday | Individual employer site and location facets offered by that site. | Local date filtering, with engine page and time budgets. API and quotas unverified. | Public career sites may have employer-specific terms. |
 | RSS, jobsdato, LinkedIn alerts and employer pages | Coverage depends on the feed, saved alert or employer site. | Local date filtering when publication dates are available. Provider limits unverified. | Review the source's own terms. Alerts and discovery results are lead inputs. |
+| LinkedIn guest (`linkedin_guest`) | Searches the selected profile's places and title queries. | Uses the guest search age filter, absolute card or posting dates, at least three seconds between requests, and at most 25 requests per run. | Uses public guest endpoints. Stops for the run on sign-in, CAPTCHA, or provider blocks, including HTTP 429 and 999. |
+| Get on Board (`getonbrd`) | LATAM markets and remote listings with stated eligibility. | Uses the public search API and filters the publication timestamp locally. | [Public API overview](https://www.getonbrd.com/user-manual/get-on-board-s-api) |
+| Elempleo (`elempleo`) | Uses the provider's country storefronts. | Reads the listing's absolute publication date and location. | Reads public searches and vacancy pages. |
+| SuccessFactors, Oracle Recruiting Cloud and Cornerstone | The employer's public career site. | Uses employer publication dates when present. | Reads a board and individual postings. Cornerstone's career-site authorization is held in memory for the run. |
+| Amazon Jobs | Searches profile title queries in profile places. | Uses the public search record's publication date. | Reads results and looks up individual postings by their public job ID. |
 | Agent and web search | Market specified in the prompt or search query. | Prompt or query constraints guide discovery. Employer confirmation checks the age. | Account-specific access, limits and terms. |
 
 ## Select sources for a profile
@@ -41,7 +47,10 @@ when Automatic has two or no connected providers.
 
 The starter list offers configured boards, Workday, employer careers pages,
 Workable, Himalayas, Jobicy, Remotive, Remote OK, Arbeitnow, and RSS. It omits
-remote-only feeds when the chosen work modes exclude remote. Copy any
+remote-only feeds when the chosen work modes exclude remote and includes
+Get on Board and Elempleo for the home markets each serves. To use LinkedIn
+guest search, add `linkedin_guest` to `search.sources`. Previously saved
+source lists keep their selections. Copy any
 [starter employer board examples](../examples/starter-employer-boards.json)
 you want into `search.companies`. To use CafeRemote or another feed, add its
 URL to `search_engines.rss_feeds.urls` in your settings.
@@ -64,3 +73,9 @@ Platform read restrictions are separate from the profile owner's
 an empty list. Profiles using legacy dispatch keep the earlier bundled
 host list until the user sets their own list. Existing per-host safeguards
 still apply to public requests.
+
+LinkedIn alerts and guest results, Get on Board, and Elempleo can supply
+an approximate date for the review queue when a matching employer posting
+cannot be found. These items still pass the profile's date, title, exclusion,
+work mode, and place checks. The review card shows **Date not confirmed by
+employer**. The owner can add the item by choosing Yes.

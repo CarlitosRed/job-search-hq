@@ -55,10 +55,19 @@ def read(fetch, queries, settings, *, languages=()):
                     url = 'https://www.linkedin.com/jobs/view/' + match[2]
                     before = matches[index - 1].end() if index else 0
                     context = content[max(before, match.start() - 500):match.start()]
-                    context = re.sub(r'<[^>]+>', '\n', context)
-                    details = posting_text.alert_details(context, languages)
+                    visible = re.sub(r'<[^>]+>', '\n', context)
+                    details = posting_text.alert_details(visible, languages)
                     title = details.get('title') or (match[1] or '').replace('-', ' ')
                     company = details.get('company', '')
                     if url not in hits or company and title:
-                        hits[url] = dict(url=url, title=title.strip(), company=company.strip())
+                        row = dict(url=url, title=title.strip(), company=company.strip())
+                        stamps = re.findall(r'<time\b[^>]*\bdatetime=["\']([^"\']+)', context, re.I)
+                        date = posting_text.labelled_posted_day(visible, languages)
+                        dates = {stamp for value in stamps if (stamp := posting_text.absolute_day(value, languages))}
+                        if date or len(dates) == 1:
+                            row['posted_on'] = date or dates.pop()
+                            place = posting_text.alert_place(visible, languages)
+                            row.update(place_text=place, remote=posting_text.remote_location(place, languages))
+                        if url not in hits or row.get('posted_on') or not hits[url].get('posted_on'):
+                            hits[url] = row
     return list(hits.values())[:CAP]

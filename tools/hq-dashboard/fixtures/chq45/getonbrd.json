@@ -1,0 +1,18 @@
+{
+  "data": [
+    {
+      "id": "data-analyst-example-workshop",
+      "type": "job",
+      "attributes": {
+        "title": "Analista de datos",
+        "description": "<p>Preparar informes.</p>",
+        "published_at": 1796342400,
+        "remote": false,
+        "countries": ["Uruguay"],
+        "location_cities": {"data": []},
+        "company": {"data": {"id": "example-workshop", "type": "company"}}
+      },
+      "links": {"public_url": "https://www.getonbrd.com/jobs/data/data-analyst-example-workshop"}
+    }
+  ]
+}

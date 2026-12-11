@@ -1,9 +1,11 @@
 """Regression tests for credential-folder permissions and repair."""
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
+import csv
 import importlib.util
 from io import StringIO
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -31,11 +33,78 @@ def icacls(path, *args):
         check=True, capture_output=True, timeout=30).stdout
 
 
+def owner_sid():
+    """The account running these tests, which is the account running the site."""
+    line = subprocess.run(['whoami', '/user', '/fo', 'csv', '/nh'], check=True,
+                          capture_output=True, text=True, timeout=30).stdout
+    return next(csv.reader([line.strip()]))[1]
+
+
+def full_sid(sid):
+    """Turn an SDDL alias such as LA (built-in Administrator on CI) into its full SID."""
+    import ctypes
+    from ctypes import wintypes
+    security = ctypes.WinDLL('advapi32', use_last_error=True)
+    to_sid, to_string = security.ConvertStringSidToSidW, security.ConvertSidToStringSidW
+    to_sid.argtypes = (wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p))
+    to_string.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))
+    free = ctypes.WinDLL('kernel32').LocalFree
+    free.argtypes, free.restype = (ctypes.c_void_p,), ctypes.c_void_p
+    binary, text = ctypes.c_void_p(), ctypes.c_void_p()
+    if not to_sid(sid, ctypes.byref(binary)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if not to_string(binary, ctypes.byref(text)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return ctypes.wstring_at(text.value)
+        finally:
+            free(text)
+    finally:
+        free(binary)
+
+
+def acl(path):
+    """Return (protected, set of (sid, rights, flags)) from the path's DACL as SDDL."""
+    with TemporaryDirectory() as scratch:
+        saved = Path(scratch) / 'acl.txt'
+        icacls(path, '/save', str(saved))
+        sddl = saved.read_text(encoding='utf-16-le').splitlines()[1]
+    dacl = re.match(r'D:([A-Z]*)((?:\([^)]*\))*)', sddl)
+    aces = {(full_sid(ace.split(';')[5]),) + tuple(ace.split(';')[i] for i in (2, 1))
+            + (ace.split(';')[0],)
+            for ace in re.findall(r'\(([^)]*)\)', dacl.group(2))}
+    return 'P' in dacl.group(1), aces
+
+
+# CHQ-3: only these three may open the credential folder, never the repo's other accounts.
+SYSTEM, ADMINISTRATORS = 'S-1-5-18', 'S-1-5-32-544'
+
+
 class FolderPermissions(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.auth = fixtures.shadow.engines.load('agent_search').auth
         self.store = self.auth.Store(self.root, 'fixture-owner')
+        if os.name == 'nt':
+            # Like the real repo folder: another account (here BUILTIN\Users) may modify it.
+            icacls(self.root, '/grant', '*S-1-5-32-545:(OI)(CI)M')
+
+    def assert_locked(self):
+        """The folder has its own list: owner, SYSTEM, Administrators, nothing inherited."""
+        allowed = {owner_sid(), SYSTEM, ADMINISTRATORS}
+        protected, aces = acl(self.store.directory)
+        self.assertTrue(protected, 'the folder must not inherit the repo folder permissions')
+        self.assertEqual({sid for sid, *_ in aces}, allowed)
+        for sid, rights, flags, kind in aces:
+            self.assertEqual(kind, 'A', sid)
+            self.assertEqual(rights, 'FA', sid)
+            self.assertNotIn('ID', flags, sid)
+            self.assertIn('OI', flags, sid)
+            self.assertIn('CI', flags, sid)
+        for path in self.store.directory.iterdir():
+            _, aces = acl(path)
+            self.assertEqual({sid for sid, *_ in aces}, allowed, path.name)
 
     def create_legacy_store(self):
         self.store.directory.parent.mkdir()
@@ -46,29 +115,41 @@ class FolderPermissions(unittest.TestCase):
         self.assertNotIn(b'(I)', icacls(self.store.path))
 
     @unittest.skipUnless(os.name == 'nt', WINDOWS_ONLY)
-    def test_fresh_store_and_its_files_inherit(self):
+    def test_fresh_store_grants_only_owner_system_and_administrators(self):
         self.store.set_key(fixtures.KEY)
         self.store.host_id()
-        self.assertFalse(self.auth._protected_dacl(self.store.directory))
         files = set(self.store.directory.iterdir())
         self.assertEqual(files, {self.store.path, self.store.path.with_suffix('.lock'),
                                  self.store.directory / '.install.json',
                                  self.store.directory / '.install.lock'})
-        for path in files:
-            self.assertFalse(self.auth._protected_dacl(path), path.name)
+        self.assert_locked()
+        # No 0o700 lockout: the site still reads its key.
         self.assertTrue(self.store.read()['key'] == fixtures.KEY)
+
+    @unittest.skipUnless(os.name == 'nt', WINDOWS_ONLY)
+    def test_open_locks_an_inheriting_store_and_leaves_the_key_intact(self):
+        # The state PR #80 left behind: the folder and its files inherit the repo's accounts.
+        self.store.directory.mkdir(parents=True)
+        self.auth.write_private(self.store.path, {'key': fixtures.KEY})
+        self.assertFalse(acl(self.store.directory)[0])
+        self.assertTrue(self.store.read()['key'] == fixtures.KEY)
+        self.assertTrue(self.store.credential('api_key')[0] == fixtures.KEY)
+        self.assert_locked()
 
     @unittest.skipUnless(os.name == 'nt', WINDOWS_ONLY)
     def test_open_repairs_legacy_acl_and_leaves_the_key_intact(self):
         self.create_legacy_store()
-        with patch.object(subprocess, 'run', wraps=subprocess.run) as run:
-            self.assertTrue(self.store.read()['key'] == fixtures.KEY)
-            self.assertTrue(self.store.credential('api_key')[0] == fixtures.KEY)
-            run.assert_called_once()
-        self.assertFalse(self.auth._protected_dacl(self.store.directory))
-        self.assertFalse(self.auth._protected_dacl(self.store.path))
-        self.assertIn(b'(I)', icacls(self.store.directory))
-        self.assertIn(b'(I)', icacls(self.store.path))
+        self.assertTrue(self.store.read()['key'] == fixtures.KEY)
+        self.assertTrue(self.store.credential('api_key')[0] == fixtures.KEY)
+        self.assert_locked()
+
+    @unittest.skipUnless(os.name == 'nt', WINDOWS_ONLY)
+    def test_locked_store_is_not_rewritten_on_every_open(self):
+        self.store.set_key(fixtures.KEY)
+        with patch.object(subprocess, 'run') as run:
+            self.store.read()
+            self.store.credential('api_key')
+        run.assert_not_called()
 
     @unittest.skipUnless(os.name == 'nt', WINDOWS_ONLY)
     def test_failed_reset_sanitizes_command_output(self):
@@ -90,10 +171,7 @@ class FolderPermissions(unittest.TestCase):
         (state / 'password.json').touch()
 
         def launch(*_args):
-            self.assertFalse(self.auth._protected_dacl(self.store.directory))
-            self.assertFalse(self.auth._protected_dacl(self.store.path))
-            self.assertIn(b'(I)', icacls(self.store.directory))
-            self.assertIn(b'(I)', icacls(self.store.path))
+            self.assert_locked()
             return Mock()
 
         with (patch.object(server, 'ROOT', self.root), patch.object(server, 'HERE', state),

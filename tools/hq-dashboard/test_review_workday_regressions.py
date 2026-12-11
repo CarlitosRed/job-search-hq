@@ -149,9 +149,9 @@ class ReviewWorkdayRegressions(TestCase):
             offsets.append(body['offset'])
             raise HTTPError(url, 429, 'Too Many Requests', headers, None)
 
-        _, failed = self.find(limited)
-        self.assertEqual((failed['page'], failed['http_status']), (0, 429))
-        self.assertIn('will be retried on the next search', failed['reason'])
+        _, partial = self.find(limited)
+        self.assertEqual((partial['read'], partial['page'], partial['http_status']), ('partial', 0, 429))
+        self.assertIn('continues next run', partial['reason'])
         search = engines.search
         progress = search.workday_progress(self.queue, self.profile['id'])
         self.assertEqual(progress[search.workday_key(board)], (DAY.isoformat(), 0, 0))

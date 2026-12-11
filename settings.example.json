@@ -27,6 +27,7 @@
     "daily_run": {"times": [], "enabled": true, "before": [], "copies": [], "judge": "on"},
     "_engine_preferences": {
         "ai.provider": "null follows the only connected account",
+        "ai_max_parallel": "Career AI tasks (analyze, CV, letter) that run at once, 1 to 4. More is faster but uses the AI sign-in's limit faster.",
         "daily_run.judge_ai": "null follows ai.provider",
         "daily_run.timezone": "local or an IANA timezone such as Europe/Madrid",
         "daily_run.times": "An empty list opts for manual runs",
@@ -34,10 +35,12 @@
         "search_engines.<name>.markets": "Map profile places to source market codes. Empty derives from the profile",
         "search_engines.<name>.locales": "Map profile places to source locales. Empty derives from the profile",
         "tracker.archive_after_days": "Archive age in days",
+        "tracker.weekly_applications_target": "Applications to send each Monday-Sunday week, 1 to 50 (Overview)",
         "ui.language": "null follows the browser language"
     },
     "ai": {"provider": null},
-    "tracker": {"archive_after_days": 60},
+    "ai_max_parallel": 2,
+    "tracker": {"archive_after_days": 60, "weekly_applications_target": 5},
     "ui": {"language": null},
     "search_engines": {
         "agent_search": {

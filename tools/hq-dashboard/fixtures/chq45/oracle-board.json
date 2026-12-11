@@ -1,0 +1,23 @@
+{
+  "items": [
+    {
+      "SiteNumber": "CX_1",
+      "TotalJobsCount": 1,
+      "requisitionList": [
+        {
+          "Id": "101",
+          "Title": "Data Analyst",
+          "PostedDate": "2026-12-04",
+          "PostingEndDate": null,
+          "PrimaryLocation": "Example City",
+          "PrimaryLocationCountry": "PT",
+          "WorkplaceType": "Hybrid",
+          "LegalEmployer": "Example Workshop",
+          "ShortDescriptionStr": "<p>Prepare business reports.</p>"
+        }
+      ]
+    }
+  ],
+  "count": 1,
+  "hasMore": false
+}

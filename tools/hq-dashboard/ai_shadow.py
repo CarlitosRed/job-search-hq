@@ -40,8 +40,7 @@ PLAN_SCHEMA = fields(
     filters=dict(type='array', maxItems=15, items=fields(kind=dict(type='string', enum=list(FILTERS)),
                                                         value=STRING, why=STRING)),
 )
-DATE_SOURCES = (*search.profiles.PROVIDERS, search.workable.SOURCE, 'careers_page',
-                'workable', 'smartrecruiters', 'amazon', 'tracker_replay')
+DATE_SOURCES = (*search.EMPLOYER_DATE_SOURCES, 'tracker_replay')
 NOT_CHECKED = ('not_checked', 'Not checked yet.')
 
 
@@ -377,8 +376,12 @@ def fact_reason(profile, job, day, *, filters=(), prefs=None):
     if not search.boards.safe_link(job.get('link')):
         return 'There is no public employer posting link.'
     posted = job.get('posted_on')
+    date_source = job.get('date_source')
+    permits_approximate = job.get('date_confirmed') is False and job.get('provider') == date_source \
+        and date_source in engines.DATED_LEADS.values()
+    employer_date = job.get('date_confirmed') is not False and date_source in DATE_SOURCES
     known_date = (bool(posted) and search.boards.iso_day(posted) == posted
-                  and job.get('date_source') in DATE_SOURCES and posted <= day.isoformat())
+                  and (employer_date or permits_approximate) and posted <= day.isoformat())
     if not known_date and not job.get('workday_list_30_plus'):
         return 'The employer posting date could not be confirmed.'
     prefs = prefs or search.preferences.resolve(profile)
@@ -462,7 +465,11 @@ def review_candidates(db, profile, day, ordered, repeat):
             reason = extra_filter_reason(job, filters, prefs.search['posting_languages'])
             if identity in saved:
                 previous, posted, answer, pending = saved[identity]
-                write = not pending and ((answer is None and job['posted_on'] >= posted)
+                previous_approximate = previous.get('date_confirmed') is False
+                approximate = job.get('date_confirmed') is False
+                better = previous_approximate and not approximate
+                comparable = approximate == previous_approximate
+                write = not pending and ((answer is None and (better or comparable and job['posted_on'] >= posted))
                                          or (job['posted_on'] > posted and repost))
                 if not write and not reason:
                     reason = 'A newer posting or a review decision is already saved for this job.'
@@ -494,10 +501,11 @@ def enqueue(profile, day, backlog, tracker, batches, *, run_id=None, replay=Fals
     run_id = run_id or day.isoformat()
     repeat = tracker_history(tracker, owner, backlog, day, profile_root=profile_root, replay=replay)
     kept = 0
-    # Prefer the newest validated publication when several engines found the same role.
+    # Prefer employer publication dates, then the newest publication.
     batches = list(batches)
     ordered = sorted(((index, job) for index, (_, _, jobs, _, _) in enumerate(batches) for job in jobs),
-                     key=lambda pair: pair[1].get('posted_on') or '', reverse=True)
+                     key=lambda pair: (pair[1].get('date_confirmed') is not False,
+                                       pair[1].get('posted_on') or ''), reverse=True)
     counts = [Counter() for _ in batches]
     available = Counter()
     checks = {}
@@ -572,6 +580,9 @@ def review(backlog, owner, day=None, profile=None):
                 continue
             row = {key: job.get(key, '') for key in
                    ('title', 'company', 'link', 'place_text', 'posted_on', 'found_by', 'repost_note', 'source_link')}
+            if job.get('date_confirmed') is False:
+                row.update(date_confirmed=False, date_source=job.get('date_source'),
+                           date_note=engines.capabilities.UNCONFIRMED_DATE_NOTE)
             if job.get('agent_reason'):
                 row['agent_reason'] = job['agent_reason']
             if job.get('fit_check'):
@@ -721,7 +732,7 @@ def run(profile, evidence, day, run_id, backlog, tracker, usage, complete, *, fe
     settings = settings or {}
     prefs = prefs or search.preferences.resolve(profile, {'search_engines': settings})
     settings, stopped, keys_error = engines.configured_options(settings, profile_root)
-    enabled_engines = [name for name in prefs.effective_sources(engines.NAMES)
+    enabled_engines = [name for name in engines.selected_for(prefs)
                        if name in engines.NAMES and name not in stopped and engines.enabled(settings, name)
                        and not prefs.source_mode_reason(name)]
     # Store only the fingerprint. Inline and file-backed credentials are never planner inputs.

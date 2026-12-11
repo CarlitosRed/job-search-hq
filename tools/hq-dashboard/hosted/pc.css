@@ -1,3 +1,19 @@
+/* Apply faster sections in the posting result. */
+.job-score li,.legit-check li{margin-top:6px;overflow-wrap:anywhere}
+.legit-check .legit-label{font-weight:600}
+.legit-check .legit-label.risky,.legit-check .legit-label.check{padding:8px 12px;border-radius:var(--r-sm,10px)}
+.legit-check .risky{color:var(--red-ink)}
+.legit-check .check{color:var(--amber-ink)}
+.legit-check .legit-label.risky{background:var(--red-soft)}
+.legit-check .legit-label.check{background:var(--amber-soft)}
+.form-answers details{margin:10px 0}
+.form-answers details label{display:block;margin:8px 0 4px}
+.form-answers textarea{display:block;width:100%;resize:vertical}
+.apply-draft{margin:12px 0}
+.apply-draft h4,.form-answers h4{margin:10px 0 6px;overflow-wrap:anywhere}
+.apply-draft .btn{margin-top:6px}
+.apply-draft .mut{overflow-wrap:anywhere}
+
 /* PC Documents tab. Claude · HQ Builder (Opus), 2026-11-05. */
 .doc-sec{margin:18px 0 8px;font-family:var(--font-display, system-ui);font-size:12px;font-weight:600;color:var(--mute);text-transform:uppercase;letter-spacing:0.04em;display:flex;align-items:center;gap:8px}
 .doc-sec::after{content:"";flex:1;height:1px;background:var(--line)}

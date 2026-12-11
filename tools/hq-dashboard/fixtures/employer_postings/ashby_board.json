@@ -1,0 +1,67 @@
+{
+  "apiVersion": "1",
+  "jobs": [
+    {
+      "id": "11111111-1111-4111-8111-111111111111",
+      "title": "Agent Platform Engineer",
+      "department": "Engineering",
+      "team": "Agents",
+      "employmentType": "FullTime",
+      "location": "Remote - European Union",
+      "secondaryLocations": [],
+      "isListed": true,
+      "isRemote": true,
+      "workplaceType": "Remote",
+      "publishedAt": "2026-12-03T14:29:08.532+00:00",
+      "jobUrl": "https://jobs.ashbyhq.com/example/11111111-1111-4111-8111-111111111111",
+      "applyUrl": "https://jobs.ashbyhq.com/example/11111111-1111-4111-8111-111111111111/application",
+      "descriptionPlain": "Build and review AI agent workflows with the product team. Fixture text, trimmed from a public posting.",
+      "address": {
+        "postalAddress": {
+          "addressCountry": "Spain"
+        }
+      }
+    },
+    {
+      "id": "22222222-2222-4222-8222-222222222222",
+      "title": "Agent Evaluation Lead",
+      "department": "Engineering",
+      "team": "Agents",
+      "employmentType": "FullTime",
+      "location": "Madrid, Spain",
+      "secondaryLocations": [],
+      "isListed": true,
+      "isRemote": false,
+      "workplaceType": "OnSite",
+      "publishedAt": "2026-10-01T09:00:00.000+00:00",
+      "jobUrl": "https://jobs.ashbyhq.com/example/22222222-2222-4222-8222-222222222222",
+      "applyUrl": "https://jobs.ashbyhq.com/example/22222222-2222-4222-8222-222222222222/application",
+      "descriptionPlain": "Build and review AI agent workflows with the product team. Fixture text, trimmed from a public posting.",
+      "address": {
+        "postalAddress": {
+          "addressCountry": "Spain"
+        }
+      }
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333333333",
+      "title": "Agent Operations Analyst",
+      "department": "Engineering",
+      "team": "Agents",
+      "employmentType": "FullTime",
+      "location": "Remote - Spain",
+      "secondaryLocations": [],
+      "isListed": true,
+      "isRemote": true,
+      "workplaceType": "Remote",
+      "jobUrl": "https://jobs.ashbyhq.com/example/33333333-3333-4333-8333-333333333333",
+      "applyUrl": "https://jobs.ashbyhq.com/example/33333333-3333-4333-8333-333333333333/application",
+      "descriptionPlain": "Build and review AI agent workflows with the product team. Fixture text, trimmed from a public posting.",
+      "address": {
+        "postalAddress": {
+          "addressCountry": "Spain"
+        }
+      }
+    }
+  ]
+}

@@ -106,6 +106,10 @@ def load(root=None, defaults_root=None, *, merge_search_engines=False, legacy_re
             if key == 'search_engines' and merge_search_engines and isinstance(value, dict):
                 value = preference_module().merge_engines(values[key], value)
             values[key] = value
+    if 'ai_max_parallel' in values:
+        parallel = values['ai_max_parallel']
+        if type(parallel) is not int or not 1 <= parallel <= 4:
+            raise ValueError('ai_max_parallel must be a whole number from 1 to 4.')
     links = values['owner_links']
     if not isinstance(links, list) or any(
             not isinstance(link, dict) or set(link) != {'label', 'text', 'url'}
@@ -145,6 +149,7 @@ def load(root=None, defaults_root=None, *, merge_search_engines=False, legacy_re
     archive_age = values.get('tracker', {}).get('archive_after_days', 60)
     if type(archive_age) is not int or archive_age < 1:
         raise ValueError('tracker.archive_after_days must be a positive integer.')
+    _validate_weekly_target(weekly_target(values))
     daily = values.get('daily_run', {})
     if daily.get('judge_ai') not in (None, 'codex', 'claude'):
         raise ValueError('The daily judge AI setting must be null, codex or claude.')
@@ -202,6 +207,31 @@ def save_ai_provider(root, provider):
     path = Path(root) / 'settings.json'
     settings = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
     settings.setdefault('ai', {})['provider'] = provider
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            json.dump(settings, output, ensure_ascii=False, indent=2)
+            output.write('\n')
+            output.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def weekly_target(values):
+    return values.get('tracker', {}).get('weekly_applications_target', 5)
+
+
+def _validate_weekly_target(target):
+    if type(target) is not int or not 1 <= target <= 50:
+        raise ValueError('tracker.weekly_applications_target must be a whole number from 1 to 50.')
+
+
+def save_weekly_target(root, target):
+    _validate_weekly_target(target)
+    path = Path(root) / 'settings.json'
+    settings = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+    settings.setdefault('tracker', {})['weekly_applications_target'] = target
     with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as output:
         temporary = Path(output.name)
         try:

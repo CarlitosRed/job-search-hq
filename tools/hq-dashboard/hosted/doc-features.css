@@ -1,0 +1,7 @@
+/* CHQ-53 */
+.doc-revise{margin-top:.6rem}
+/* CHQ-54 */
+.story dl{display:grid;grid-template-columns:auto 1fr;gap:.2rem .6rem;margin:.4rem 0}
+.story dt{font-weight:600}
+.story dd{margin:0}
+.story+.story{margin-top:.4rem}

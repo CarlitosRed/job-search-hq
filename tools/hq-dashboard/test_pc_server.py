@@ -32,6 +32,27 @@ spec = importlib.util.spec_from_file_location('hq_pc', HERE / 'server.py')
 hq = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hq)
 
+# CHQ-7: Give one-time PowerShell startup costs a separate budget from the launcher.
+POWERSHELL_WARMUP_TIMEOUT = 120
+_powershell_warmed = False
+
+
+def warm_powershell():
+    global _powershell_warmed
+    if _powershell_warmed:
+        return
+    command = (
+        "$ErrorActionPreference = 'Stop'; "
+        "Join-Path $PSHOME 'powershell.exe' | Out-Null; "
+        "Get-Command Set-Content | Out-Null; "
+        "$mutex = New-Object Threading.Mutex; $mutex.Dispose(); "
+        "$sha = [Security.Cryptography.SHA256]::Create(); $sha.Dispose()"
+    )
+    subprocess.run(['powershell', '-NoProfile', '-Command', command],
+                   stdin=subprocess.DEVNULL, capture_output=True, check=True,
+                   timeout=POWERSHELL_WARMUP_TIMEOUT)
+    _powershell_warmed = True
+
 
 class StageHistory(unittest.TestCase):
     def test_replays_only_recorded_days_and_surviving_jobs(self):
@@ -79,7 +100,7 @@ class RequestLimits(unittest.TestCase):
         self.login_calls = []
         app = SimpleNamespace(host='', origin='')
 
-        def login(password):
+        def login(password, client='127.0.0.1'):
             self.login_calls.append(password)
             return None, 401
 
@@ -366,13 +387,52 @@ class Integration(unittest.TestCase):
         self.cookie = ''
 
     def tearDown(self):
+        self.stop_server()
+        self.tmp.cleanup()
+
+    def stop_server(self):
+        if self.server is None:
+            return
         self.app.queue.stop()
         self.app.ai.stop()
         self.app.search.stop()
         self.server.shutdown()
         self.server.server_close()
         self.thread.join()
-        self.tmp.cleanup()
+        # A page poll may still be answered after shutdown; it must finish before the state folder goes.
+        self.assertTrue(self.server.wait_for_requests(10), 'a request was still running 10 s after the server stopped')
+        self.server = None
+
+    def test_stop_server_waits_for_a_request_still_reading_the_queue(self):
+        """CHQ-43: a page poll still being answered when a test ends must not keep the queue file open."""
+        self.login()
+        reading, release = threading.Event(), threading.Event()
+        recent, replies = self.app.queue.recent, []
+
+        def slow_recent():
+            with self.app.queue.connect():  # the poll holds the queue file, as a slow computer does
+                reading.set()
+                release.wait(10)
+            return recent()
+
+        self.app.queue.recent = slow_recent
+        poll = threading.Thread(target=lambda: replies.append(self.request('GET', '/api/writes')[0]), daemon=True)
+        poll.start()
+        self.assertTrue(reading.wait(5))
+        server_loop = self.thread
+
+        def release_after_the_server_loop_ends():
+            server_loop.join(10)
+            time.sleep(0.5)  # stop_server() without its wait would already be past this point
+            release.set()
+
+        threading.Thread(target=release_after_the_server_loop_ends, daemon=True).start()
+        self.stop_server()
+        # Nothing may still hold the queue file once the server is stopped.
+        queue_file = self.state / 'pending-writes.sqlite3'
+        queue_file.rename(queue_file.with_suffix('.moved'))
+        poll.join(5)
+        self.assertEqual(replies, [200])
 
     def request(self, method, path, data=None, origin=True, host=None):
         headers = {'Host': host or self.app.host, 'Cookie': self.cookie}
@@ -836,6 +896,49 @@ class Integration(unittest.TestCase):
         hq.unlock(self.state)
         self.assertEqual(self.app.login(self.password)[1], 200)
 
+    def forwarded_login(self, password, forwarded):
+        # The server only listens on loopback; Funnel sets X-Forwarded-For to the client address.
+        c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+        c.request('POST', '/api/login', urlencode({'password': password}), {
+            'Host': self.app.host, 'Origin': self.app.origin, 'X-Forwarded-For': forwarded,
+            'Content-Type': 'application/x-www-form-urlencoded'})
+        r = c.getresponse()
+        r.read()
+        c.close()
+        return r.status
+
+    def test_chq1_lockout_is_per_address_and_owner_can_still_sign_in(self):
+        # CHQ-1: five failures lock only that address; the owner signs in from another one.
+        stranger, owner = '203.0.113.7', '203.0.113.8'
+        err = __import__('io').StringIO()
+        with mock.patch.object(sys, 'stderr', err):
+            for _ in range(5):
+                self.assertEqual(self.forwarded_login('wrong-guess', stranger), 401)
+        self.assertEqual(self.forwarded_login(self.password, stranger), 429)
+        self.assertEqual(self.forwarded_login(self.password, owner), 303)
+        # A direct local sign-in (no proxy header) is not locked either.
+        self.assertEqual(self.request('POST', '/api/login', self.password)[0], 303)
+        # The lock is logged with address, never the password.
+        self.assertIn(stranger, err.getvalue())
+        self.assertNotIn('wrong-guess', err.getvalue())
+        # The lock survives a restart, still only for that address.
+        app2 = hq.App(self.state, self.book, self.app.origin)
+        self.assertEqual(app2.login(self.password, stranger)[1], 429)
+        self.assertEqual(app2.login(self.password, owner)[1], 200)
+        hq.unlock(self.state)
+        self.assertEqual(app2.login(self.password, stranger)[1], 200)
+
+    def test_chq1_client_cannot_pick_its_own_address(self):
+        # A client-written X-Forwarded-For entry is ignored; only the last (proxy-added) hop counts.
+        for n in range(5):
+            self.assertEqual(self.forwarded_login('wrong', f'198.51.100.{n}, 203.0.113.7'), 401)
+        self.assertEqual(self.forwarded_login(self.password, '198.51.100.99, 203.0.113.7'), 429)
+        # IPv6 clients are grouped by /64, so rotating the interface part does not reset the count.
+        for n in range(5):
+            self.assertEqual(self.forwarded_login('wrong', f'2001:db8:1:2::{n + 1}'), 401)
+        self.assertEqual(self.forwarded_login(self.password, '2001:db8:1:2::99'), 429)
+        self.assertEqual(self.forwarded_login(self.password, '2001:db8:1:3::1'), 303)
+
     def test_health_requires_completion_marker(self):
         self.assertEqual(self.app.health()['scan']['state'],'unknown')
         log=self.state/hq.load_component('hq_settings').load()['scan_log_glob'].replace('*','2026-11-04')
@@ -942,15 +1045,32 @@ try {
         script=self.state/'synthetic-scan.ps1'
         script.write_text(fake+launcher,encoding='utf-8-sig')
         command=['powershell','-NoProfile','-File',str(script)]
+        warm_powershell()
         with self.app.tracker.workbook_lock(book):
-            blocked=subprocess.run(command,capture_output=True,text=True,timeout=15)
+            blocked=subprocess.run(command,stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=15)
         self.assertEqual(blocked.returncode,1,blocked.stderr)
         self.assertFalse(list((root/'work'/'logs').glob('*.log')))
-        run=subprocess.run(command,capture_output=True,text=True,timeout=15)
+        run=subprocess.run(command,stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=15)
         self.assertEqual(run.returncode,0,run.stderr)
         logs=list((root/'work'/'logs').glob('*.log'))
         self.assertEqual(len(logs),1)
         self.assertIn('end (exit 0)',logs[0].read_text(encoding='utf-8-sig'))
+
+    def test_scan_launcher_coordinates_after_cold_powershell_start(self):
+        real_run = subprocess.run
+        cold = True
+
+        def run(command, **kwargs):
+            nonlocal cold
+            if cold and command[0] in ('powershell', 'powershell.exe'):
+                cold = False
+                if kwargs['timeout'] < 20:
+                    raise subprocess.TimeoutExpired(command, kwargs['timeout'])
+            return real_run(command, **kwargs)
+
+        with (mock.patch.object(sys.modules[__name__], '_powershell_warmed', False),
+              mock.patch.object(subprocess, 'run', side_effect=run)):
+            self.test_scan_launcher_coordinates_without_real_scan()
 
     # Documents tab: fictional files only, in the temporary work folder. Claude · HQ Builder (Opus), 2026-11-05.
     REPORT = ('# Fictional shortlist\nIntro with **bold** and [a link](https://example.com/x).\n'
@@ -1018,6 +1138,7 @@ try {
         self.server.shutdown()
         self.server.server_close()
         self.thread.join()
+        self.assertTrue(self.server.wait_for_requests(10), 'a request was still running 10 s after the server stopped')
         cert, key = self.state / 'test-cert.pem', self.state / 'test-key.pem'
         openssl = Path('C:/Program Files/Git/usr/bin/openssl.exe')
         subprocess.run([str(openssl),'req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(key),'-out',str(cert),'-days','1','-subj','/CN=localhost'],
@@ -1168,6 +1289,9 @@ try {
                 self.assertTrue(result['ok'], result['lines'] if 'lines' in result else result)
                 if name == 'desktop':
                     def move(stage, target):
+                        # CHQ-43: the page's last step of a save is a redraw. Aim only once the page (not just the
+                        # server) has finished the previous move, or the redraw can land inside the click.
+                        self.wait_until(lambda: page.evaluate('() => PENDING.size') == 0, 'the page did not finish the previous move')
                         # A save re-renders the board and closes an open menu, so retry the open-and-pick a few times.
                         for attempt in range(5):
                             try:
@@ -1197,6 +1321,200 @@ try {
                                 'flow links are curves')
                 self.assertEqual(errors, [], name)
                 context.close()
+            browser.close()
+
+    def board_with_two_jobs(self, p):
+        # Example Company in Review plus Second Company in Applied, signed in on a desktop Board.
+        from playwright.sync_api import expect
+        wb = openpyxl.load_workbook(self.book)
+        wb.active.append([2, 'Second Company', 'Second Engineer', 'Applied', '2026-01-03', '', 'https://example.com/job2'])
+        wb.save(self.book)
+        wb.close()
+        self.serve_tls()
+        browser = p.webkit.launch()
+        page = browser.new_page(viewport={'width': 1440, 'height': 900}, ignore_https_errors=True)
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        self.browser_login(page)
+        expect(page.locator('#sync')).to_contain_text('2 jobs', timeout=10000)
+        self.wait_until(lambda: page.evaluate('() => PC_SAVE_SEEN !== null'),  # boot has read the saves made before the page
+                        'the page did not finish loading its save status')
+        page.click('.seg [data-v="board"]')
+        page.locator('.jobviews [data-jv="all"]').click()
+        return browser, page, errors
+
+    def stop_page_poll(self, page):
+        # The 5-second poll skips hidden pages; the test then decides when each reload or save notice runs.
+        page.evaluate("() => Object.defineProperty(document, 'hidden', {configurable: true, get: () => true})")
+
+    def wait_until(self, check, message, seconds=10):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if check():
+                return
+            time.sleep(0.05)
+        self.fail(message() if callable(message) else message)
+
+    def status_of(self, company):
+        return next(j['My status'] for j in self.app.data()['jobs'] if j['Company'] == company)
+
+    def test_second_move_waits_for_the_first_save(self):
+        """CHQ-43: a move made while another move is still saving must not be sent with the older version.
+
+        CI saw 'Applied' != 'Rejected' in test_board_stages_browser: the second save carried the version
+        from before the first one and the server refused it as a changed spreadsheet.
+        """
+        from playwright.sync_api import sync_playwright, expect
+        with sync_playwright() as p:
+            browser, page, errors = self.board_with_two_jobs(p)
+            # Hold the first save's reply, as a slow computer does, so the second move happens during it.
+            page.evaluate("""() => { const f = window.fetch; let armed = true; window.HELD = [];
+                window.fetch = (u, o) => { const r = f(u, o); if (!armed || !String(u).includes('/api/update')) return r;
+                    armed = false; return r.then(x => new Promise(done => window.HELD.push(() => done(x)))); };
+                setStatus(D.jobs.find(j => j.Company === 'Example Company'), 'Apply') }""")
+            self.wait_until(lambda: page.evaluate('() => HELD.length') == 1 and self.status_of('Example Company') == 'Apply',
+                            'precondition: the first move is saved and its reply is held')
+            page.evaluate("() => { setStatus(D.jobs.find(j => j.Company === 'Second Company'), 'Rejected') }")
+            page.evaluate('() => HELD.forEach(done => done())')
+            self.wait_until(lambda: self.status_of('Second Company') == 'Rejected'
+                            and [w['status'] for w in self.app.queue.recent()] == ['saved', 'saved'],
+                            lambda: 'the second move was not saved: ' + repr([(w['label'], w['status']) for w in self.app.queue.recent()]))
+            expect(page.locator('.col[data-stage="apply"]')).to_contain_text('Example Company')
+            expect(page.locator('.col[data-stage="rejected"]')).to_contain_text('Second Company')
+            self.assertEqual(errors, [])
+            browser.close()
+
+    def test_late_background_reload_does_not_undo_a_saved_move(self):
+        """CHQ-43: a background reload that started before a move must not land after it.
+
+        A stale reply would put the card back in its old column and the page's old version back,
+        so the next move would be refused as a changed spreadsheet.
+        """
+        from playwright.sync_api import sync_playwright, expect
+        with sync_playwright() as p:
+            browser, page, errors = self.board_with_two_jobs(p)
+            self.stop_page_poll(page)
+            # The 5-second poll starts a reload; its reply is slow and arrives after the move below.
+            page.evaluate("""() => { const f = window.fetch; let armed = true; window.HELD = [];
+                window.fetch = (u, o) => { const r = f(u, o); if (!armed || !String(u).includes('/api/data')) return r;
+                    armed = false; return r.then(x => new Promise(done => window.HELD.push(() => done(x)))); };
+                window.STALE = reloadJobs(true) }""")
+            self.wait_until(lambda: page.evaluate('() => HELD.length') == 1, 'precondition: the background reload is held')
+            page.evaluate("() => { setStatus(D.jobs.find(j => j.Company === 'Example Company'), 'Apply') }")
+            self.wait_until(lambda: self.status_of('Example Company') == 'Apply' and page.evaluate('() => PENDING.size') == 0,
+                            'precondition: the move is saved and the page has finished it')
+            page.evaluate('() => { HELD.forEach(done => done()); return window.STALE }')
+            # Checked at once: the 5-second poll would repair the page later, which is the race CI lost.
+            self.assertEqual(page.evaluate("() => [D.version, D.jobs.find(j => j.Company === 'Example Company')['My status']]"),
+                             [self.app.version()['version'], 'Apply'], 'the late reload put back the old version and stage')
+            expect(page.locator('.col[data-stage="apply"]')).to_contain_text('Example Company', timeout=1000)
+            page.evaluate("() => { setStatus(D.jobs.find(j => j.Company === 'Second Company'), 'Rejected') }")
+            self.wait_until(lambda: self.status_of('Second Company') == 'Rejected'
+                            and [w['status'] for w in self.app.queue.recent()] == ['saved', 'saved'],
+                            lambda: 'the next move was refused: ' + repr([(w['label'], w['status']) for w in self.app.queue.recent()]))
+            self.assertEqual(errors, [])
+            browser.close()
+
+    def test_reload_dropped_for_a_save_is_asked_again(self):
+        """CHQ-43 review: a reload reply dropped because a save started must still get the change drawn.
+
+        Here the save fails, so no later reload follows it; the dropped reload has to ask again itself.
+        """
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            browser, page, errors = self.board_with_two_jobs(p)
+            self.stop_page_poll(page)
+            page.evaluate("""() => { const f = window.fetch; let armed = true; window.HELD = [];
+                window.fetch = (u, o) => {
+                    if (String(u).includes('/api/update')) return Promise.reject(new TypeError('offline'));
+                    const r = f(u, o); if (!armed || !String(u).includes('/api/data')) return r;
+                    armed = false; return r.then(x => new Promise(done => window.HELD.push(() => done(x)))); };
+                window.SLOW = reloadJobs(true) }""")
+            self.wait_until(lambda: page.evaluate('() => HELD.length') == 1, 'precondition: the reload is held')
+            wb = openpyxl.load_workbook(self.book)  # a change made in Excel: no save notice will announce it
+            wb.active.cell(2, 4).value = 'Apply'
+            wb.save(self.book)
+            wb.close()
+            # A save starts and fails while the reload is out, so nothing reloads after it.
+            self.assertIsNone(page.evaluate("() => post('/api/update', {id: D.jobs[1]._id, sheet: D.jobs[1]._sheet, note: 'x'})"))
+            page.evaluate('() => { HELD.forEach(done => done()); return window.SLOW }')
+            self.assertEqual(page.evaluate("() => [D.version, D.jobs.find(j => j.Company === 'Example Company')['My status']]"),
+                             [self.app.version()['version'], 'Apply'], 'the change made elsewhere was never drawn')
+            self.assertEqual(errors, [])
+            browser.close()
+
+    def test_redraw_keeps_focus_in_an_open_move_menu(self):
+        """CHQ-43 review: a redraw (held until after a press, or from a poll) keeps keyboard focus in an open Move menu."""
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            browser, page, errors = self.board_with_two_jobs(p)
+            page.click('.col[data-stage="review"] [data-act="open-move"]')
+            before = page.evaluate('() => document.activeElement.dataset.moveto')
+            self.assertTrue(before, 'precondition: opening the menu focuses its first item')
+            page.evaluate('() => render()')
+            self.assertEqual(page.evaluate('() => [document.activeElement.isConnected, document.activeElement.dataset.moveto, '
+                                           'document.activeElement.closest(".bcard-move-menu")?.hidden === false]'), [True, before, True],
+                             'the redraw took keyboard focus out of the open Move menu')
+            page.keyboard.press('ArrowDown')
+            self.assertNotEqual(page.evaluate('() => document.activeElement.dataset.moveto'), before, 'arrow keys still move in the menu')
+            self.assertEqual(errors, [])
+            browser.close()
+
+    def test_move_click_survives_a_redraw_during_the_press(self):
+        """CHQ-43: a board redraw between pressing and releasing Move... > Apply must not lose the click.
+
+        CI lost the second move in test_board_stages_browser: the reload after the first save redrew the
+        board while the test's click on the menu item was halfway (mouse down, redraw, mouse up).
+        """
+        from playwright.sync_api import sync_playwright, expect
+        with sync_playwright() as p:
+            browser, page, errors = self.board_with_two_jobs(p)
+            page.click('.col[data-stage="review"] [data-act="open-move"]')
+            item = page.locator('.col[data-stage="review"] .bcard-move-item[data-moveto="apply"]')
+            item.scroll_into_view_if_needed()
+            box = item.bounding_box()
+            x, y = box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
+            self.assertTrue(page.evaluate('([x, y, el]) => el.contains(document.elementFromPoint(x, y))', [x, y, item.element_handle()]),
+                            'precondition: the pointer is over the menu item')
+            page.mouse.move(x, y)
+            page.mouse.down()
+            page.evaluate('() => render()')  # what the reload after a save does
+            page.mouse.up()
+            self.wait_until(lambda: self.status_of('Example Company') == 'Apply',
+                            lambda: 'the click during the redraw was lost; stage is ' + self.status_of('Example Company'))
+            expect(page.locator('.col[data-stage="apply"]')).to_contain_text('Example Company')
+            self.assertEqual(errors, [])
+            browser.close()
+
+    def test_a_saved_move_does_not_shift_the_board(self):
+        """CHQ-43: the board stays put after a move saves, so the next click lands where it was aimed.
+
+        CI lost the second move in test_board_stages_browser after the first fix: the "Saved to your
+        spreadsheet" bar appeared above the board just after the first save and pushed it 59 px down
+        between the click's aim and the click. The move's own message already confirms the save.
+        """
+        from playwright.sync_api import sync_playwright, expect
+        with sync_playwright() as p:
+            browser, page, errors = self.board_with_two_jobs(p)
+            self.stop_page_poll(page)
+            top = "() => Math.round(document.querySelector('.board-cols').getBoundingClientRect().top)"
+            before = page.evaluate(top)
+            # Hold the save's reply; meanwhile the poll (run here by hand) already sees the save as done.
+            page.evaluate("""() => { const f = window.fetch; let armed = true; window.HELD = [];
+                window.fetch = (u, o) => { const r = f(u, o); if (!armed || !String(u).includes('/api/update')) return r;
+                    armed = false; return r.then(x => new Promise(done => window.HELD.push(() => done(x)))); };
+                setStatus(D.jobs.find(j => j.Company === 'Example Company'), 'Apply') }""")
+            self.wait_until(lambda: page.evaluate('() => HELD.length') == 1
+                            and [w['status'] for w in self.app.queue.recent()] == ['saved'], 'precondition: saved, reply held')
+            page.evaluate('() => pcWrites()')
+            self.assertEqual(page.evaluate(top), before, 'the board moved when the poll announced the save')
+            page.evaluate('() => HELD.forEach(done => done())')
+            self.wait_until(lambda: page.evaluate('() => PENDING.size') == 0, 'the page did not finish the move')
+            expect(page.locator('#tmsg')).to_contain_text('Review → Apply')
+            page.evaluate('() => pcWrites()')
+            self.assertEqual(page.evaluate(top), before, 'the board moved when the save was announced')
+            self.assertTrue(page.locator('#pc-saves').is_hidden(), 'the save is announced once, by its own message')
+            self.assertEqual(errors, [])
             browser.close()
 
     def test_board_horizontal_scroll_browser(self):
@@ -1693,6 +2011,116 @@ try {
 
     def test_rounds_browser(self):
         self.skipTest('Rounds need the database; the browser check runs in IntegrationSQLite.')
+
+    # CHQ-47: weekly applications target.
+    def weekly_root(self):
+        root = mock.patch.object(hq, 'ROOT', self.state)
+        root.start()
+        self.addCleanup(root.stop)
+        # /api/data reads settings from the data root, which is ROOT in production.
+        data = mock.patch.dict(os.environ, {'JOB_SEARCH_HQ_DATA': str(self.state)})
+        data.start()
+        self.addCleanup(data.stop)
+        # The page fixture copies Python files only; /settings serves the tracked settings page.
+        hosted = hq.HERE / 'hosted'
+        hosted.mkdir(exist_ok=True)
+        shutil.copyfile(HERE / 'hosted' / 'agent-settings.html', hosted / 'agent-settings.html')
+
+    def test_weekly_target_api(self):
+        self.weekly_root()
+        self.assertEqual(self.request('POST', '/api/settings/weekly-target', {'target': 7})[0], 401)
+        self.login()
+        self.assertEqual(self.data()['weekly_target'], 5)
+        status, _, body = self.request('POST', '/api/settings/weekly-target', {'target': 7})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body), {'target': 7})
+        self.assertEqual(self.data()['weekly_target'], 7)
+        saved = json.loads((self.state / 'settings.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['tracker']['weekly_applications_target'], 7)
+        for bad in (0, 51, '6', 2.5, True, None):
+            status, _, body = self.request('POST', '/api/settings/weekly-target', {'target': bad})
+            self.assertEqual(status, 400, repr(bad))
+            self.assertIn('1 and 50', json.loads(body)['error'])
+        self.assertEqual(self.request('POST', '/api/settings/weekly-target', {'target': 6}, origin='http://evil.example')[0], 403)
+        self.assertEqual(self.data()['weekly_target'], 7)
+        status, _, page = self.request('GET', '/api/settings/weekly-target')
+        self.assertEqual((status, json.loads(page)), (200, {'target': 7}))
+        status, _, page = self.request('GET', '/settings')
+        self.assertEqual(status, 200)
+        self.assertIn(b'Weekly applications target', page)
+
+    def test_weekly_target_browser(self):
+        from playwright.sync_api import sync_playwright, expect
+        self.weekly_root()
+        self.serve_tls()
+        with sync_playwright() as p:
+            browser = p.webkit.launch()
+            context = browser.new_context(viewport={'width': 1280, 'height': 900}, ignore_https_errors=True)
+            page = context.new_page()
+            self.browser_login(page)
+            expect(page.locator('#sync')).to_contain_text('1 jobs', timeout=10000)
+            page.click('.seg [data-v="overview"]')
+            tile = page.locator('#weekly-target')
+            expect(tile).to_contain_text('Applied this week')
+            expect(tile).to_contain_text('0 / 5')
+            page.goto(self.app.origin + '/settings')
+            page.fill('#weekly-target-input', '2')
+            page.click('#weekly-target-form [type=submit]')
+            expect(page.locator('#weekly-status')).to_contain_text('saved')
+            page.goto(self.app.origin)
+            page.click('.seg [data-v="overview"]')
+            expect(page.locator('#weekly-target')).to_contain_text('0 / 2')
+            browser.close()
+
+    def test_apply_faster_report_browser(self):
+        """CHQ-50/51/52: the saved review shows the score, the fake-posting check, form answers and outreach drafts,
+        each with a way to make it on demand. Fictional record; nothing is sent."""
+        from playwright.sync_api import sync_playwright, expect
+        key = str(uuid.uuid4())
+        record = {'company': 'Example Robotics', 'role': 'Agent Engineer', 'link': 'https://boards.greenhouse.io/examplerobotics/jobs/123',
+                  'createdAt': '2026-12-09T10:00:00+00:00', 'reviewed': False, 'review': None, 'status': 'draft',
+                  'fit': {'summary': 'Fictional summary.', 'matches': [], 'gaps': ['Robot hardware'], 'flags': [],
+                          'judgement': {'score': 4.2, 'action': 'Worth applying', 'reasons': [
+                              {'text': 'You review agent output.', 'quote': 'build and review AI agent systems', 'evidence': ['E-999']}]},
+                          'legitimacy': {'verdict': 'check', 'label': 'Check these before applying', 'flags': [
+                              {'area': 'link', 'level': 'check', 'text': 'Short link hides the real site.'}]},
+                          'form_answers': {'provider': 'greenhouse', 'createdAt': '2026-12-09T10:05:00+00:00', 'questions': [
+                              {'id': 'q1', 'label': 'Why agent systems?', 'type': 'long_text', 'required': True, 'options': [], 'group': 'question',
+                               'answer': 'I review fictional agent output.', 'evidence': ['E-999'], 'status': 'drafted'},
+                              {'id': 'q2', 'label': 'Email', 'type': 'text', 'required': True, 'options': [], 'group': 'details',
+                               'answer': '', 'evidence': [], 'status': 'yours'}]},
+                          'outreach': {'advice': {'subject': '', 'body': 'Hi [First name], could I ask how your team tests agents?',
+                                                  'sources': ['E-999'], 'claims': [], 'flags': [], 'createdAt': '2026-12-09T10:06:00+00:00'}}}}
+        with self.app.ai.connect() as db, db:
+            db.execute('INSERT INTO postings VALUES(?,?)', (key, json.dumps(record)))
+        self.serve_tls()
+        with sync_playwright() as p:
+            browser = p.webkit.launch()
+            context = browser.new_context(viewport={'width': 1280, 'height': 900}, ignore_https_errors=True)
+            page = context.new_page()
+            self.browser_login(page)
+            page.click('.seg [data-v="review"]')
+            page.click(f'[data-posting="{key}"]')
+            result = page.locator('#result')
+            expect(result.locator('.job-score')).to_contain_text('4.2 · Worth applying')
+            expect(result.locator('.job-score')).to_contain_text('You review agent output.')
+            expect(result.locator('.legit-check')).to_contain_text('Check these before applying')
+            expect(result.locator('.legit-check')).to_contain_text('Short link hides the real site.')
+            answers = result.locator('.form-answers')
+            expect(answers).to_contain_text('Why agent systems?')
+            expect(answers).to_contain_text('I review fictional agent output.')
+            expect(answers.locator('[data-copy-answer="q1"]')).to_be_visible()
+            expect(answers).to_contain_text('Fill these yourself')
+            expect(answers).to_contain_text('Email')
+            expect(answers.locator('[data-rv="answers"]')).to_be_visible()
+            expect(answers.locator('#r-questions')).to_be_attached()
+            outreach = result.locator('.outreach')
+            expect(outreach).to_contain_text('Hi [First name], could I ask how your team tests agents?')
+            for kind in ('advice', 'recruiter', 'followup'):
+                expect(outreach.locator(f'[data-rv="outreach"][data-type="{kind}"]')).to_be_visible()
+            expect(outreach).to_contain_text('HQ never sends')
+            expect(result.locator('[data-rv="cv"]').first).to_be_visible()
+            browser.close()
 
 
 class TrackerLauncherDocs(unittest.TestCase):
@@ -2342,6 +2770,24 @@ class IntegrationSQLite(Integration):
 
     def test_board_drag_scrolls_to_offscreen_rejected_and_saves(self):
         self.skipTest('Board drag scrolling is checked in Excel mode.')
+
+    def test_second_move_waits_for_the_first_save(self):
+        self.skipTest('Board saves are checked in Excel mode; the page does not depend on the store.')
+
+    def test_late_background_reload_does_not_undo_a_saved_move(self):
+        self.skipTest('Board saves are checked in Excel mode; the page does not depend on the store.')
+
+    def test_move_click_survives_a_redraw_during_the_press(self):
+        self.skipTest('Board saves are checked in Excel mode; the page does not depend on the store.')
+
+    def test_reload_dropped_for_a_save_is_asked_again(self):
+        self.skipTest('Board saves are checked in Excel mode; the page does not depend on the store.')
+
+    def test_redraw_keeps_focus_in_an_open_move_menu(self):
+        self.skipTest('Board saves are checked in Excel mode; the page does not depend on the store.')
+
+    def test_a_saved_move_does_not_shift_the_board(self):
+        self.skipTest('Board saves are checked in Excel mode; the page does not depend on the store.')
 
     def test_overview_empty_history_and_same_origin_browser(self):
         self.skipTest('The no-history Overview browser check runs in Excel mode.')
