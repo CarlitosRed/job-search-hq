@@ -331,12 +331,70 @@ function sentBox(off){const t=SENT.text.trim();return`<div class="sent-step"><la
  <div class="sent-chips">${SENT_CHIPS.map(c=>`<button class="btn ghost" type="button" data-rv="chip" data-chip="${c}" aria-pressed="${t===c}"${off}>${c}</button>`).join("")}</div>
  <p class="mut">Tone only: it never adds or changes a fact.</p>
  <div class="acts"><button class="btn" type="button" data-rv="letter-go" id="r-sent-go"${off}>${t?"Write the letter":"Write without a sentiment"}</button><button class="btn ghost" type="button" data-rv="letter-x"${off}>Cancel</button></div></div>`}
+const OUTREACH_LABELS={
+ advice:"Advice note to an employee",
+ recruiter:"Email to a recruiter",
+ followup:"Follow-up after applying"
+};
+let submitApplyDraft=null;
+function jobScore(f){
+ if(!Object.hasOwn(f,"judgement"))return "";
+ const j=f.judgement,band=j&&typeof SCORE_ACTIONS!=="undefined"&&Object.hasOwn(SCORE_ACTIONS,j.action)?SCORE_ACTIONS[j.action][0]:"";
+ return `<section class="sec job-score"><h3>Job report score</h3>${j?`<span class="chip ${esc(band)}">${esc(Number(j.score).toFixed(1))} · ${esc(j.action)}</span>
+ <ul class="plain">${arr(j.reasons).map(reason=>`<li>${esc(reason.text)}<br><q>${esc(reason.quote)}</q> <small class="mut">${esc(evidenceNames(reason.evidence))}</small></li>`).join("")}</ul>`:`<span class="chip">Not scored</span>`}</section>`;
+}
+function legitimacyCheck(legitimacy){
+ if(!legitimacy)return "";
+ const level=value=>value==="risky"?"risky":value==="check"?"check":"clear";
+ return `<section class="sec legit-check"><h3>Fake-posting check</h3>
+ <div class="legit-label ${level(legitimacy.verdict)}">${esc(legitimacy.label)}</div>
+ ${arr(legitimacy.flags).length?`<ul class="plain">${legitimacy.flags.map(flag=>`<li class="${level(flag.level)}">${esc(flag.text)}</li>`).join("")}</ul>`:""}</section>`;
+}
+function formAnswers(saved,canDraft,off,pasted,status){
+ if(!saved&&!canDraft)return "";
+ const questions=arr(saved?.questions),label=q=>esc(q.label)+(q.required?" <small class=\"mut\">(required)</small>":"");
+ const drafted=questions.filter(q=>q.status==="drafted"),yours=questions.filter(q=>q.status==="yours");
+ return `<section class="sec form-answers"><h3>Form answers</h3>
+ ${canDraft?`<button class="btn ghost" type="button" data-rv="answers"${off}>Draft form answers</button>
+ <details${pasted.open?" open":""}><summary>Paste the questions instead</summary>
+ <label for="r-questions">One question per line</label><textarea id="r-questions" maxlength="8000" rows="4"${off}>${esc(pasted.text)}</textarea></details>`:""}
+ ${status}
+ ${drafted.map(q=>`<div class="apply-draft"><h4>${label(q)}</h4><pre class="doc">${esc(q.answer)}</pre>
+ <button class="btn ghost" type="button" data-copy-answer="${esc(q.id)}">${IC.copy}Copy</button>
+ <small class="mut">${esc(evidenceNames(q.evidence))}</small></div>`).join("")}
+ ${yours.length?`<h4>Fill these yourself</h4><ul class="plain">${yours.map(q=>`<li>${label(q)}</li>`).join("")}</ul>`:""}
+ <p class="mut">Pay, yes/no and voluntary EEO questions are never answered here.</p>
+ <p class="mut">Copy each answer into the form yourself. HQ never submits.</p></section>`;
+}
+function outreachDrafts(saved,canDraft,off,status){
+ if(!saved&&!canDraft)return "";
+ return `<section class="sec outreach"><h3>Outreach drafts</h3>
+ ${canDraft?`<div class="acts">${Object.entries(OUTREACH_LABELS).map(([type,label])=>`<button class="btn ghost" type="button" data-rv="outreach" data-type="${esc(type)}"${off}>${esc(label)}</button>`).join("")}</div>`:""}
+ ${status}
+ ${Object.entries(OUTREACH_LABELS).filter(([type])=>saved?.[type]).map(([type,label])=>{
+  const draft=saved[type],text=[draft.subject,draft.body].filter(Boolean).join("\n\n");
+  return `<div class="apply-draft"><h4>${esc(label)}</h4><pre class="doc">${esc(text)}</pre>
+  <button class="btn ghost" type="button" data-copy-outreach="${esc(type)}">${IC.copy}Copy</button>
+  <small class="mut">${esc(evidenceNames(draft.sources))}</small></div>`;
+ }).join("")}
+ <p class="mut">Fill the [brackets] before sending. HQ never sends anything.</p></section>`;
+}
+async function copyApplyDraft(button){
+ const preview=button.closest(".apply-draft").querySelector("pre");
+ try{await navigator.clipboard.writeText(preview.textContent);toast("Copied")}
+ catch{const range=document.createRange();range.selectNodeContents(preview);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);toast("Text selected. Copy it with Ctrl+C or your phone's Copy")}
+}
 function renderResult(r){const box=$("#result");if(!r){box.innerHTML="";return}
- const a=document.activeElement,keep=a&&a.id==="r-sent"?[a.selectionStart,a.selectionEnd]:null,det=!!$("#result details[open]");
+ const a=document.activeElement,keep=a&&a.id==="r-sent"?[a.selectionStart,a.selectionEnd]:null,det=!!$("#result details.sec[open]");
+ const previous=box.dataset.postingId===r._id?$("#r-questions"):null;
+ const pasted={text:previous?.value||"",open:!!previous?.closest("details").open};
+ const pastedSelection=previous&&previous===a?[a.selectionStart,a.selectionEnd]:null;
+ box.dataset.postingId=r._id;
  const f=r.fit||{},hasCv=!!f.cv_markdown,hasCl=!!f.cover_letter_markdown,ai=!!CAP.sample&&!AI_OFF,off=OP?" disabled":"",sentOn=ai&&SENT.id===r._id;
  const sourceNames=evidenceNames(f.sources);
  const rv=r.reviewed?["g","Truth-reviewed: ready for the .docx"]:r.review?["r","Truth review found problems"]:hasCv||hasCl?["a","Draft: truth review at {{SCAN_TIME}}"]:["","Analyzed: no CV or letter yet"];
- const issues=r.review?arr(r.review.issues):[],mine=OP&&OP.id===r._id,err=CERR&&CERR.id===r._id?CERR:null,kind=mine?OP.kind:err?err.kind:"",spot=kind==="cv"&&hasCv?"cv":kind==="letter"&&hasCl?"cl":"next";
+ const issues=r.review?arr(r.review.issues):[],mine=OP&&OP.id===r._id,err=CERR&&CERR.id===r._id?CERR:null,kind=mine?OP.kind:err?err.kind:"",spot=kind==="cv"&&hasCv?"cv":kind==="letter"&&hasCl?"cl":["answers","outreach"].includes(kind)?kind:"next";
+ const canDraft=ai&&!!submitApplyDraft;
  const status=s=>s!==spot?"":`${mine?opBox():""}${err?`<div class="banner">${IC.warn}<span>${esc(err.text)}${err.patch?`<br><button class="btn ghost attn" type="button" data-rv="resave"${off}>Save again</button> <button class="btn ghost attn" type="button" data-rv="dropdraft"${off}>Drop it</button>`:""}</span></div>`:""}`;
  const words=String(f.cover_letter_markdown||"").trim().split(/\s+/).length,used="sentiment"in f?f.sentiment||"None: you chose to go without one":"Not recorded (older letter)";
  const acts=[ai&&!hasCv?`<button class="btn" type="button" data-rv="cv"${off}>Create CV</button>`:"",ai&&!hasCl&&!sentOn?`<button class="btn" type="button" data-rv="letter"${off}>Create cover letter</button>`:"",r.jobId?"":`<button class="btn ghost" type="button" data-rv="track"${off}>Add to tracker</button>`].join("");
@@ -348,16 +406,21 @@ function renderResult(r){const box=$("#result");if(!r){box.innerHTML="";return}
  <div class="chips"><span class="chip ${rv[0]}"><i class="dot"></i>${rv[1]}</span>${r.jobId?`<span class="chip g">In your tracker</span>`:""}${f.location_ok?`<span class="chip">Location: ${esc(evidenceText(f.location_ok))}</span>`:""}</div>
  ${issues.length?`<div class="banner">${IC.warn}<span><b>Fix before sending:</b><ul>${issues.map(i=>`<li>${esc(evidenceText(i))}</li>`).join("")}</ul></span></div>`:""}
  ${watchOut("Watch out:",f.flags)}
+ ${jobScore(f)}
+ ${legitimacyCheck(f.legitimacy)}
  ${goodMatches(f.matches).length?`<section class="sec"><h3>Requirements vs your evidence</h3><ul class="reqm">${goodMatches(f.matches).map(m=>{const[l,c]=LV[m.level]||[m.level||"?",""];
   return`<li><span class="chip ${c}">${esc(l)}</span><span>${esc(evidenceText(m.requirement))}${m.importance==="must"?` <small class="mut">must</small>`:""}</span><small>${esc(evidenceNames(m.evidence))}</small></li>`}).join("")}</ul></section>`:""}
  ${arr(f.gaps).length?`<section class="sec"><h3>What you're missing</h3><ul class="plain">${arr(f.gaps).map(g=>`<li>${esc(evidenceText(g))}</li>`).join("")}</ul></section>`:""}
  ${next?`<section class="sec next"><h3>Next step</h3>${next}</section>`:""}
+ ${formAnswers(f.form_answers,canDraft,off,pasted,status("answers"))}
+ ${outreachDrafts(f.outreach,canDraft,off,status("outreach"))}
  ${arr(f.cv_edits).length?`<details class="sec"${det?" open":""}><summary>What was tailored in the CV</summary><ul class="plain">${arr(f.cv_edits).map(g=>`<li>${esc(evidenceText(g))}</li>`).join("")}</ul></details>`:""}
  ${hasCv?docBlock("CV for this posting","cv",f.cv_markdown,`${watchOut("About this CV:",f.cv_flags)}${ai?`<div class="doc-f"><button class="btn ghost" type="button" data-rv="cv"${off}>Regenerate</button></div>`:""}${status("cv")}`,r):""}
  ${hasCl?docBlock("Cover letter","cl",f.cover_letter_markdown,`<p class="sent-used"><b>Sentiment:</b> ${esc(used)}<small class="mut">${words} words</small></p>${watchOut("About this letter:",f.letter_flags)}${sentOn?sentBox(off):ai?`<div class="doc-f"><button class="btn ghost" type="button" data-rv="letter"${off}>Try another sentiment</button></div>`:""}${status("cl")}`):""}
  ${sourceNames?`<p class="mut">Evidence used: ${esc(sourceNames)}</p>`:""}
  ${hasCv||hasCl?`<p class="mut">{{DRAFT_HELP}}</p>`:""}</article>`;
- if(keep){const t=$("#r-sent");if(t){t.focus();t.setSelectionRange(keep[0],keep[1])}}}
+ if(keep){const t=$("#r-sent");if(t){t.focus();t.setSelectionRange(keep[0],keep[1])}}
+ if(pastedSelection&&!OP){const t=$("#r-questions");if(t){t.focus();t.setSelectionRange(...pastedSelection)}}}
 function gotPostings(ps){POSTINGS=ps.sort((a,b)=>String(b.createdAt||"").localeCompare(String(a.createdAt||"")));
  $("#postings").innerHTML=ps.length?`<ul class="mini">${ps.map(p=>{const f=p.fit||{};
   return`<li><button data-posting="${esc(p._id)}">${av(p.company||"?","sm")}<span class="t"><b>${esc(p.company||"Company")}</b><small>${esc(p.role||"Role")} · ${esc(String(p.createdAt||"").slice(0,10))} · ${p.reviewed?"Truth-reviewed":p.review?"Needs fixes":f.cv_markdown||f.cover_letter_markdown?"Draft":"Analyzed"}</small><span class="has"><span class="chip ${f.cv_markdown?"g":""}">${f.cv_markdown?"CV":"No CV"}</span><span class="chip ${f.cover_letter_markdown?"g":""}">${f.cover_letter_markdown?"Letter":"No letter"}</span></span></span></button></li>`}).join("")}</ul>`
@@ -371,12 +434,15 @@ $("#v-review").addEventListener("click",async e=>{const a=e.target.closest("[dat
   if(v==="stop"){if(OP&&OP.ctl)OP.ctl.abort();return}
   if(v==="rm"){IMGS=IMGS.filter(i=>i.id!==+a.dataset.i);UNSAVED=null;$("#r-err").hidden=true;return renderThumbs()}
   if(!CUR)return;
+  if(v==="answers"||v==="outreach")return submitApplyDraft?.(v,a.dataset.type);
   if(v==="cv")return makeDoc("cv");if(v==="letter")return openSent();if(v==="track")return addToTracker();if(v==="resave")return saveAgain();
   if(v==="dropdraft"){CERR=null;return renderResult(CUR)}
   if(v==="letter-x"){if(heldDraft())return;SENT.id="";CERR=null;return renderResult(CUR)}
   if(v==="chip"){const t=$("#r-sent");t.value=a.dataset.chip;return sentInput(t.value)}
   if(v==="letter-go"){const s=$("#r-sent").value.trim();SENT.text=s;if(s)store.set("sentiment",s);return makeDoc("letter",s)}
   return}
+ const copy=e.target.closest("[data-copy-answer],[data-copy-outreach]");
+ if(copy)return copyApplyDraft(copy);
  const b=e.target.closest("[data-doc]");
  if(b&&CUR){const f=CUR.fit||{},cv=b.dataset.doc==="cv",txt=cv?f.cv_markdown:f.cover_letter_markdown;
   if(b.dataset.do==="copy"){try{await navigator.clipboard.writeText(txt);toast("Copied")}

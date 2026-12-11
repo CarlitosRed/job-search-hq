@@ -2072,6 +2072,56 @@ try {
             expect(page.locator('#weekly-target')).to_contain_text('0 / 2')
             browser.close()
 
+    def test_apply_faster_report_browser(self):
+        """CHQ-50/51/52: the saved review shows the score, the fake-posting check, form answers and outreach drafts,
+        each with a way to make it on demand. Fictional record; nothing is sent."""
+        from playwright.sync_api import sync_playwright, expect
+        key = str(uuid.uuid4())
+        record = {'company': 'Example Robotics', 'role': 'Agent Engineer', 'link': 'https://boards.greenhouse.io/examplerobotics/jobs/123',
+                  'createdAt': '2026-12-09T10:00:00+00:00', 'reviewed': False, 'review': None, 'status': 'draft',
+                  'fit': {'summary': 'Fictional summary.', 'matches': [], 'gaps': ['Robot hardware'], 'flags': [],
+                          'judgement': {'score': 4.2, 'action': 'Worth applying', 'reasons': [
+                              {'text': 'You review agent output.', 'quote': 'build and review AI agent systems', 'evidence': ['E-999']}]},
+                          'legitimacy': {'verdict': 'check', 'label': 'Check these before applying', 'flags': [
+                              {'area': 'link', 'level': 'check', 'text': 'Short link hides the real site.'}]},
+                          'form_answers': {'provider': 'greenhouse', 'createdAt': '2026-12-09T10:05:00+00:00', 'questions': [
+                              {'id': 'q1', 'label': 'Why agent systems?', 'type': 'long_text', 'required': True, 'options': [], 'group': 'question',
+                               'answer': 'I review fictional agent output.', 'evidence': ['E-999'], 'status': 'drafted'},
+                              {'id': 'q2', 'label': 'Email', 'type': 'text', 'required': True, 'options': [], 'group': 'details',
+                               'answer': '', 'evidence': [], 'status': 'yours'}]},
+                          'outreach': {'advice': {'subject': '', 'body': 'Hi [First name], could I ask how your team tests agents?',
+                                                  'sources': ['E-999'], 'claims': [], 'flags': [], 'createdAt': '2026-12-09T10:06:00+00:00'}}}}
+        with self.app.ai.connect() as db, db:
+            db.execute('INSERT INTO postings VALUES(?,?)', (key, json.dumps(record)))
+        self.serve_tls()
+        with sync_playwright() as p:
+            browser = p.webkit.launch()
+            context = browser.new_context(viewport={'width': 1280, 'height': 900}, ignore_https_errors=True)
+            page = context.new_page()
+            self.browser_login(page)
+            page.click('.seg [data-v="review"]')
+            page.click(f'[data-posting="{key}"]')
+            result = page.locator('#result')
+            expect(result.locator('.job-score')).to_contain_text('4.2 · Worth applying')
+            expect(result.locator('.job-score')).to_contain_text('You review agent output.')
+            expect(result.locator('.legit-check')).to_contain_text('Check these before applying')
+            expect(result.locator('.legit-check')).to_contain_text('Short link hides the real site.')
+            answers = result.locator('.form-answers')
+            expect(answers).to_contain_text('Why agent systems?')
+            expect(answers).to_contain_text('I review fictional agent output.')
+            expect(answers.locator('[data-copy-answer="q1"]')).to_be_visible()
+            expect(answers).to_contain_text('Fill these yourself')
+            expect(answers).to_contain_text('Email')
+            expect(answers.locator('[data-rv="answers"]')).to_be_visible()
+            expect(answers.locator('#r-questions')).to_be_attached()
+            outreach = result.locator('.outreach')
+            expect(outreach).to_contain_text('Hi [First name], could I ask how your team tests agents?')
+            for kind in ('advice', 'recruiter', 'followup'):
+                expect(outreach.locator(f'[data-rv="outreach"][data-type="{kind}"]')).to_be_visible()
+            expect(outreach).to_contain_text('HQ never sends')
+            expect(result.locator('[data-rv="cv"]').first).to_be_visible()
+            browser.close()
+
 
 class TrackerLauncherDocs(unittest.TestCase):
     def test_plain_launcher_documents_fit_and_star_limitations(self):

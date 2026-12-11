@@ -13,6 +13,22 @@ EMPLOYER_POSTING_HOSTS = {
     'amazon': ('www.amazon.jobs', 'amazon.jobs'),
 }
 
+SHORT_LINK_HOSTS = ('bit.ly', 'tinyurl.com', 't.co', 'goo.gl', 'ow.ly', 'is.gd', 'buff.ly', 'shorturl.at')
+FREE_SITE_HOSTS = ('forms.gle', 'sites.google.com', 'wixsite.com', 'blogspot.com',
+                   'weebly.com', 'typeform.com', 'jotform.com', 'jotform.io')
+# Job platforms many employers share: a matching domain here proves nothing about who wrote an email.
+SHARED_JOB_HOSTS = ('myworkdayjobs.com', 'greenhouse.io', 'lever.co', 'ashbyhq.com', 'workable.com', 'smartrecruiters.com',
+                    'icims.com', 'successfactors.com', 'successfactors.eu', 'oraclecloud.com', 'csod.com', 'bamboohr.com',
+                    'recruitee.com', 'teamtailor.com', 'jobvite.com', 'breezy.hr', 'personio.com', 'personio.de',
+                    'indeed.com', 'linkedin.com', 'glassdoor.com', 'ziprecruiter.com', 'monster.com', 'wellfound.com',
+                    'getonbrd.com', 'elempleo.com', 'computrabajo.com', 'remoteok.com', 'weworkremotely.com')
+MESSAGING_LINK_HOSTS = ('wa.me', 'api.whatsapp.com', 'chat.whatsapp.com', 't.me', 'telegram.me', 'signal.me', 'signal.group')
+FORM_BUILDERS_BY_PATH = {'docs.google.com': '/forms'}
+PERSONAL_EMAIL_DOMAINS = (
+    'yahoo.com', 'ymail.com', 'outlook.com', 'live.com', 'msn.com', 'aol.com', 'me.com', 'mail.com',
+    'gmx.com', 'gmx.net', 'yandex.com', 'zoho.com', 'proton.me', 'protonmail.com', 'pm.me',
+)
+
 LINKEDIN_GUEST_ORIGIN = 'https://www.linkedin.com'
 GETONBRD_ORIGIN = 'https://www.getonbrd.com'
 ELEMPLEO_ORIGIN = 'https://www.elempleo.com'

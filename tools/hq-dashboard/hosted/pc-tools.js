@@ -56,6 +56,15 @@ makeDoc=async function(kind,sentiment=''){
  try{await pcSubmit({kind,postingId:CUR._id,sentiment,withoutSentiment:kind==='letter'&&!sentiment.trim()});if(kind==='letter')SENT.id='';renderResult(CUR)}
  catch(e){toast(e.message,true)}finally{if(OP)endOp()}
 };
+submitApplyDraft=async function(kind,type){
+ if(OP||!CUR)return;
+ const payload={kind,postingId:CUR._id,...(kind==='answers'?{questions:$('#r-questions').value.trim()}:{type})};
+ $('#r-err').hidden=true;
+ startOp(kind,CUR._id,null);
+ try{await pcSubmit(payload)}
+ catch(e){toast(e.message,true)}
+ finally{if(OP)endOp()}
+};
 /* Downloads stay on the page: fetch, then save the blob. A failure shows a message; the page never navigates away. */
 const PCDL=new Set();
 async function pcDownload(url,fallback,button){if(PCDL.has(url))return;PCDL.add(url);if(button)button.disabled=true;
