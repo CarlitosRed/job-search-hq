@@ -262,6 +262,7 @@ class App:
         self.scan_log_dir = ROOT / 'work' / 'logs'
         ai_module = load_component('ai_tasks')
         self.ai = ai_module.Tasks(self.state)
+        self.applied_job_ids = ai_module.applied_job_ids
         self.evidence_notes = ai_module.evidence_notes
         self.rubric_version = ai_module.RUBRIC_VERSION
         self.cv_page_warning = ai_module.cv_page_warning
@@ -713,8 +714,13 @@ def handler(app):
                         if isinstance(content, str) and (warning := app.cv_page_warning(content)):
                             fit['cv_page_warning'] = warning
                             fit['cv_draft_hash'] = app.cv_draft_hash(content)
+                    try:
+                        applied = sorted(app.applied_job_ids(app.data()['jobs']))
+                    except Exception:
+                        applied = []
                     return self.send(200, {'rubric_version':app.rubric_version,'tasks':app.ai.list_tasks(),
-                                          'postings':postings,'evidence_titles':evidence_titles()})
+                                          'postings':postings,'evidence_titles':evidence_titles(),
+                                          'applied_jobs':applied})
                 if self.path == '/api/search/state':
                     return self.send(200, app.search.state())
                 if self.path == '/api/cvs':
@@ -861,8 +867,14 @@ def handler(app):
                     prefs = daily_run.preferences.resolve(root=ROOT)
                     reply = daily_run.judge.posting_text.reply_language(
                         prefs.ui['language'], self.headers.get('Accept-Language'))
-                    return self.send(202, {'id': app.ai.submit(payload, reply=reply,
-                                                               languages=prefs.search['posting_languages'])})
+                    options = {'reply': reply, 'languages': prefs.search['posting_languages']}
+                    if payload.get('kind') == 'stories':
+                        options['applied_jobs'] = app.applied_job_ids(app.data()['jobs'])
+                    try:
+                        task_id = app.ai.submit(payload, **options)
+                    except ValueError as error:
+                        return self.send(400, {'error': str(error)})
+                    return self.send(202, {'id': task_id})
                 if self.path in ('/api/ai/cv-trim/preview', '/api/ai/cv-trim/apply'):
                     if not isinstance(payload.get('id'), str):
                         return self.send(400, {'error': 'Choose a CV draft first.'})

@@ -7,6 +7,7 @@ Both use local CLI sign-in. Tests can pass their own runner.
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -18,6 +19,16 @@ class AiUnavailable(Exception):
 
 class AiBadAnswer(Exception):
     """The AI answered, but not in the agreed shape."""
+
+
+# CHQ-5
+class UsageLimitError(RuntimeError):
+    usage_limit = True
+
+
+def _raise_usage_limit(provider, *details):
+    if re.search(r'usage limit|rate limit|too many requests|quota exceeded', '\n'.join(details), re.I):
+        raise UsageLimitError(f'{provider} reached its usage limit. HQ will try again later.')
 
 
 def _is(value, name):
@@ -76,6 +87,7 @@ def run_cli(prompt, schema, folder=None, images=(), timeout=600):
         raise RuntimeError('Codex CLI is not installed.')
     folder = Path(folder)
     output = folder / 'answer.json'
+    output.unlink(missing_ok=True)
     schema_path = folder / 'schema.json'
     schema_path.write_text(json.dumps(schema), encoding='utf-8')
     args = [executable, 'exec', '--ignore-user-config', '--sandbox', 'read-only', '--disable', 'shell_tool',
@@ -90,6 +102,9 @@ def run_cli(prompt, schema, folder=None, images=(), timeout=600):
                                timeout=timeout,
                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
     if completed.returncode or not output.exists():
+        errors = (line for stream in (completed.stderr, completed.stdout)
+                  for line in (stream or '').splitlines() if line.startswith('ERROR:'))
+        _raise_usage_limit('Codex', *errors)
         raise RuntimeError('Codex could not finish. Check its login, usage limit or local permissions. '
                            'No permission bypass was used.')
     if output.stat().st_size > 262144:
@@ -163,6 +178,16 @@ def claude_envelope(prompt, schema, timeout=600, *, model=None, max_turns=None, 
         envelope = json.loads(completed.stdout or '')
     except ValueError:
         envelope = None
+    if isinstance(envelope, dict) and envelope.get('api_error_status') == 429:
+        raise UsageLimitError('Claude reached its usage limit. HQ will try again later.')
+    if completed.returncode or (isinstance(envelope, dict) and envelope.get('is_error')):
+        if isinstance(envelope, dict):
+            details = (str(envelope.get('result', '')), str(envelope.get('errors', [])))
+            if re.search(r'session limit', '\n'.join(details), re.I):
+                raise UsageLimitError('Claude reached its usage limit. HQ will try again later.')
+        else:
+            details = (completed.stdout or '',)
+        _raise_usage_limit('Claude', completed.stderr or '', *details)
     if isinstance(envelope, dict) and envelope.get('subtype') == 'error_max_structured_output_retries':
         raise ValueError('Claude answered, but not in the agreed shape.')
     if completed.returncode and (not model or not isinstance(envelope, dict)):
