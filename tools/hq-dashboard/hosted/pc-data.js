@@ -114,7 +114,8 @@ async function boot(){
  await reloadJobs(true);
  await pcWrites();
  await pcHealth();
- await pcInit();
+ // Reloading can interrupt pcInit's initial career-state fetch after the jobs are visible.
+ try{await pcInit()}catch(e){toast('Could not initialize career tools. '+e.message,true)}
  const b=document.createElement('button');b.className='btn ghost nav-link pc-signout';b.type='button';b.title='Sign out';
  b.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg><span class="l">Sign out</span>';
  b.onclick=async()=>{const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),3000);try{await pcFetch('/api/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',signal:controller.signal})}catch{}finally{clearTimeout(timer);location.assign('/login')}};

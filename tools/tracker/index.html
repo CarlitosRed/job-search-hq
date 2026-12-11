@@ -1259,8 +1259,8 @@ async function writeRound(roundKey,button,p){
  finally{PENDING.delete(roundKey);busy=PENDING.size>0;button.disabled=false;if(ROUND_NEXT.has(roundKey)){const n=ROUND_NEXT.get(roundKey);ROUND_NEXT.delete(roundKey);await writeRound(roundKey,n.button,n.p)}}}
 const PRE_APPLIED=STAGES.filter(s=>["tracked","review","apply","skipped"].includes(s.id)).map(s=>s.drop),POST_APPLIED=STAGE_DATA.rejected_from;
 const PENDING=new Set();
-/* One change = one save. The page updates at once (optimistic) and rolls back if the save fails. */
-async function setStatus(j,s,{date,listViewAtMove}={}){if(!j)return;const k=key(j);if(PENDING.has(k))return;
+/* Stage changes update at once and roll back on failure. Undo shows the restored stage once saved. */
+async function setStatus(j,s,{date,listViewAtMove,undoing=false}={}){if(!j)return;const k=key(j);if(PENDING.has(k))return;
  if(!allowedMove(j,STAGES.find(x=>x.drop===s)||STAGES[STAGES.length-1]))return;
  const prev={status:j["My status"],date:j["Date applied"]||""};
  const restoreRowFocus=document.activeElement?.matches(".row-stage")&&document.activeElement.closest("[data-k]").dataset.k===k;
@@ -1270,9 +1270,11 @@ async function setStatus(j,s,{date,listViewAtMove}={}){if(!j)return;const k=key(
  if(d===undefined&&PRE_APPLIED.includes(s)&&prev.date)d="";          // moving back before Applied clears it
  const p={sheet:j._sheet,row:j._row,status:s,expect:{Company:j.Company,Role:j.Role}};if(d!==undefined)p.date=d;
  if(listViewAtMove&&S.sel===k)retainedRowSelection=k;
- j["My status"]=s;if(d!==undefined)j["Date applied"]=d;PENDING.add(k);busy=true;render();
+ if(!undoing){j["My status"]=s;if(d!==undefined)j["Date applied"]=d}
+ PENDING.add(k);busy=true;render();
  const ok=await post("/api/update",p);PENDING.delete(k);busy=PENDING.size>0;const cur=byKey(k)||j;
  if(!ok){cur["My status"]=prev.status;cur["Date applied"]=prev.date;render();return}
+ if(undoing){cur["My status"]=s;if(d!==undefined)cur["Date applied"]=d;render()}
  const rowControl=$(`.lcard[data-k="${CSS.escape(k)}"] .row-stage`);
  if(rowControl){
   rowControl.disabled=false;
@@ -1285,7 +1287,7 @@ async function setStatus(j,s,{date,listViewAtMove}={}){if(!j)return;const k=key(
   const undo=allowedMove(cur,previousStage)?()=>{
    const current=byKey(k);
    if(current?.["My status"]===s&&String(current["Date applied"]||"")===String(d??prev.date)){
-    return setStatus(current,prev.status,{date:prev.date});
+    return setStatus(current,prev.status,{date:prev.date,undoing:true});
    }
   }:null;
   toast(msg,false,undo);
