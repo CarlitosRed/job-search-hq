@@ -9,8 +9,6 @@ async function pcState(){
  if(CUR){const fresh=POSTINGS.find(p=>p._id===CUR._id);if(fresh){CUR=fresh;renderResult(CUR)}}return data;
 }
 async function pcInit(){
- pcReviewInit();
- fitChecksDraftInit();
  CAP.sample={};CAP.downloads={};
  CAP.db={doc:path=>({update:async patch=>{
   if(!path.startsWith('postings/')||Object.keys(patch).some(k=>k!=='jobId'))throw Error('This change requires a separate reviewer.');
@@ -234,14 +232,16 @@ renderInner=function(){
  pcTrackerRender();
  section.hidden=!show;
  if(fcSection)fcSection.hidden=!fcShow;
- if(show&&wasHidden)pcReviewRefresh();
+ if(show&&wasHidden&&$('#to-review-tab')?.disabled===false)pcReviewRefresh();
  if(fcShow&&typeof renderFitChecksDraftView==='function')renderFitChecksDraftView();
 };
 
-async function pcReviewInit(){
- try{await pcFetch('/api/to-review')}catch{return}
+function pcReviewInit(){
  const tab=document.createElement('button');
  tab.type='button';
+ // Keep space for the tab so availability cannot shift other click targets.
+ tab.style.visibility='hidden';
+ tab.disabled=true;
  tab.dataset.v='to-review';
  tab.id='to-review-tab';
  tab.setAttribute('role','tab');
@@ -255,9 +255,18 @@ async function pcReviewInit(){
  tab.append(label);
  tab.onclick=()=>{S.view='to-review';render()};
  $('.seg').append(tab);
- if(typeof enhanceSidebarNav==='function')enhanceSidebarNav();
- if(typeof applySidebarOrder==='function')applySidebarOrder();
- if(location.hash==='#to-review')tab.click();
+ return tab;
+}
+
+async function pcReviewCheck(tab){
+ try{await pcFetch('/api/to-review')}
+ catch{
+  if(S.view==='to-review'){S.view='overview';render()}
+  return;
+ }
+ tab.disabled=false;
+ tab.style.visibility='';
+ if(S.view==='to-review'&&!$('#v-to-review').hidden)pcReviewRefresh();
 }
 
 const REVIEW_FILTERS={
@@ -849,7 +858,4 @@ function fitChecksDraftInit(){
   tab.onclick=()=>{S.view='fit-checks';render()};
   $('.seg').append(tab);
  }
- if(typeof enhanceSidebarNav==='function')enhanceSidebarNav();
- if(typeof applySidebarOrder==='function')applySidebarOrder();
- if(location.hash==='#fit-checks'){S.view='fit-checks'}
 }

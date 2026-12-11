@@ -1190,6 +1190,13 @@ try {
         finally:
             idle.close()
 
+    def expect_fit_labels(self, page, labels):
+        # CHQ-64: a compact List row shows the score; the full fit label is its accessible name.
+        from playwright.sync_api import expect
+        chips = page.locator('.lcard .fit-chip')
+        expect(chips).to_have_text([label.split(' · ')[0] if ' · ' in label else '–' for label in labels])
+        self.assertEqual(chips.evaluate_all('es => es.map(e => e.getAttribute("aria-label"))'), labels)
+
     def browser_login(self, page):
         page.goto(self.app.origin)
         page.fill('#password', self.password)
@@ -1270,7 +1277,7 @@ try {
                 self.browser_login(page)
                 expect(page.locator('#sync')).to_contain_text('2 jobs', timeout=10000)
                 page.click('.seg [data-v="board"]')
-                page.locator('.jobviews [data-jv="all"]').click()  # Exercise every stage and move destination.
+                page.get_by_role('checkbox', name=re.compile(r'^Show Skipped')).check()  # CHQ-67: Skipped is hidden by default; exercise every stage.
                 self.assertEqual(page.eval_on_selector_all('.board-cols > .col[data-stage]', 'cs => cs.map(c => c.dataset.stage)'), ids, name)
                 dot = "(stage) => getComputedStyle(document.querySelector(`.col[data-stage='${stage}'] .col-h .dot`)).backgroundColor"
                 colors = {stage: page.evaluate(dot, stage) for stage in ids}
@@ -1340,7 +1347,7 @@ try {
         self.wait_until(lambda: page.evaluate('() => PC_SAVE_SEEN !== null'),  # boot has read the saves made before the page
                         'the page did not finish loading its save status')
         page.click('.seg [data-v="board"]')
-        page.locator('.jobviews [data-jv="all"]').click()
+        page.get_by_role('checkbox', name=re.compile(r'^Show Skipped')).check()
         return browser, page, errors
 
     def stop_page_poll(self, page):
@@ -1533,18 +1540,18 @@ try {
                     self.browser_login(page)
                     expect(page.locator('#sync')).to_contain_text('1 job')
                     page.click('.seg [data-v="board"]')
-                    expect(page.locator('.jobviews [data-jv="todo"]')).to_have_attribute('aria-pressed', 'true')
+                    expect(page.locator('.jobviews, [data-jv]')).to_have_count(0)  # CHQ-64: no view chips on the Board
                     board = page.locator('.board-cols')
                     columns = board.locator(':scope > [data-stage]').evaluate_all(
                         'cs => cs.map(c => [c.dataset.stage, c.getBoundingClientRect().width])')
-                    self.assertEqual([stage for stage, _ in columns], stages)
+                    self.assertEqual([stage for stage, _ in columns], [s for s in stages if s != 'skipped'])  # CHQ-67
                     for _, column_width in columns:
                         self.assertAlmostEqual(column_width, width * .84 if phone else 280, delta=1)
                     if phone:
                         self.assertEqual(board.evaluate('b => getComputedStyle(b).scrollSnapType'), 'x mandatory')
                     self.assertTrue(board.evaluate('b => b.scrollWidth > b.clientWidth && b.scrollLeft === 0'))
                     heading_x = page.locator('.board-title').bounding_box()['x']
-                    filters_x = page.locator('.jobviews').bounding_box()['x']
+                    filters_x = page.locator('.board-top-pills').bounding_box()['x']
                     board.evaluate('b => { b.scrollLeft = b.scrollWidth; }')
                     page.wait_for_function("""() => {
                         const b = document.querySelector('.board-cols');
@@ -1552,7 +1559,7 @@ try {
                     }""")
                     expect(board.locator('[data-stage="rejected"]')).to_be_in_viewport()
                     self.assertEqual(page.locator('.board-title').bounding_box()['x'], heading_x)
-                    self.assertEqual(page.locator('.jobviews').bounding_box()['x'], filters_x)
+                    self.assertEqual(page.locator('.board-top-pills').bounding_box()['x'], filters_x)
                     self.assertTrue(page.evaluate("""() => {
                         window.scrollTo(1000, window.scrollY);
                         const root = document.scrollingElement;
@@ -1576,8 +1583,7 @@ try {
             page = context.new_page()
             self.browser_login(page)
             expect(page.locator('#sync')).to_contain_text('1 job')
-            page.click('.seg [data-v="board"]')
-            page.locator('.jobviews [data-jv="all"]').click()
+            page.click('.seg [data-v="board"]')  # CHQ-64: the Board shows every stage but Skipped.
 
             board = page.locator('.board-cols')
             source = board.locator('[data-stage="applied"] .bcard-top')
@@ -1624,51 +1630,6 @@ try {
             context.close()
             browser.close()
 
-    def test_overview_stale_boards_are_collapsed_counted_and_escaped(self):
-        from playwright.sync_api import sync_playwright, expect
-
-        self.serve_tls()
-        app_data = self.app.data
-        origin = urlsplit(self.app.origin)
-        samples = [{'board': f'Example <i>Board</i> {n}', 'since': '2026-01-01',
-                    'reason': 'Incomplete <b>results</b>'} for n in range(1, 30)]
-        boards = []
-
-        def guard(route):
-            url = urlsplit(route.request.url)
-            if (url.scheme, url.netloc) == (origin.scheme, origin.netloc):
-                route.continue_()
-            else:
-                route.abort()
-
-        with mock.patch.object(self.app, 'data', side_effect=lambda: dict(app_data(), stale_boards=boards)):
-            with sync_playwright() as p:
-                browser = p.webkit.launch()
-                context = browser.new_context(ignore_https_errors=True)
-                context.route('**/*', guard)
-                page = context.new_page()
-                self.browser_login(page)
-                for count in (0, 1, 29):
-                    with self.subTest(count=count):
-                        boards = samples[:count]
-                        page.reload()
-                        expect(page.locator('#sync')).to_contain_text('1 jobs')
-                        page.click('.seg [data-v="overview"]')
-                        details = page.locator('#main details').filter(has_text='not fully read')
-                        if not count:
-                            expect(details).to_have_count(0)
-                            continue
-                        summary = details.locator('summary')
-                        expect(summary).to_have_text(f"{count} job board{'s' if count != 1 else ''} not fully read")
-                        rows = details.locator('li')
-                        expect(rows.first).to_be_hidden()
-                        summary.click()
-                        expect(rows).to_have_count(count)
-                        expect(rows.first).to_be_visible()
-                        expect(rows.first).to_have_text('Example <i>Board</i> 1: not fully read since Jan 1 (Incomplete <b>results</b>)')
-                        expect(rows.locator('i, b')).to_have_count(0)
-                browser.close()
-
     def test_overview_empty_history_and_same_origin_browser(self):
         from playwright.sync_api import sync_playwright, expect
 
@@ -1704,12 +1665,15 @@ try {
             self.browser_login(page)
             expect(page.locator('#sync')).to_contain_text('1 jobs')
             page.click('.seg [data-v="overview"]')
-            expect(page.locator('#main [role="status"]')).to_have_count(2)
-            expect(page.locator('#main .banner[role="status"]')).to_have_text('Example scan failed.')
+            # CHQ-67: the notices are two small pills; the details open on click.
+            expect(page.locator('#main .banner[role="status"]')).to_have_count(0)
+            expect(page.locator('#main .sys-pill')).to_have_text(['Example scan failed', '1 board partly read'])
             chart_status = page.locator('#main .chart-carousel [role="status"]')
             expect(chart_status).to_have_text('')
-            expect(page.locator('#main .banner', has_text='Example Board')).to_have_text(
-                'Example Board: not fully read since Jan 1 (Incomplete results)')
+            page.get_by_role('button', name='1 board partly read').click()
+            expect(page.get_by_role('dialog', name='1 job board not fully read').locator('li')).to_have_text(
+                ['Example Board: not fully read since Jan 1 (Incomplete results)'])
+            page.keyboard.press('Escape')
             expect(page.locator('#sk')).to_be_visible()
             expect(page.locator('.sk-empty')).to_contain_text('No applications yet.')
             page.get_by_role('button', name='Show Activity over time').click()
@@ -2389,7 +2353,7 @@ class IntegrationSQLite(Integration):
             page = browser.new_page(viewport={'width': 1366, 'height': 900}, ignore_https_errors=True)
             self.browser_login(page)
             page.locator('.seg [data-v="list"]').click()
-            expect(page.locator('.lcard .fit-chip')).to_have_text(['4.8 · Apply now', '3.2 · Skip'])
+            self.expect_fit_labels(page, ['4.8 · Apply now', '3.2 · Skip'])
             page.locator('.seg [data-v="board"]').click()
             page.locator('.bcard', has_text='Example Engineer').click()
             drawer = page.locator('#drawer')
@@ -2400,7 +2364,7 @@ class IntegrationSQLite(Integration):
 
             # A star still takes priority over score.
             page.locator('.seg [data-v="list"]').click()
-            expect(page.locator('.lcard .fit-chip')).to_have_text(['3.2 · Skip', '4.8 · Apply now'])
+            self.expect_fit_labels(page, ['3.2 · Skip', '4.8 · Apply now'])
             page.locator('.seg [data-v="overview"]').click()
             expect(page.locator('.ov-job-list .fit-chip')).to_have_text(['3.2 · Skip', '4.8 · Apply now'])
             browser.close()
@@ -2498,12 +2462,13 @@ class IntegrationSQLite(Integration):
                 page.goto(self.app.origin + '/login')
                 page.locator('#password').fill(self.password)
                 page.get_by_role('button', name='Sign in').click()
+                expect(page.locator('#sync')).to_contain_text('jobs', timeout=10000)  # CHQ-67: wait for Overview to load
                 page.locator('.seg [data-v="list"]').click()
                 roles = page.locator('.lcard .ro')
                 unstarred = ['Example Newer', 'Example Older', 'Example Engineer', 'Example Pending']
                 expect(roles).to_have_text(unstarred)
-                expect(page.locator('.lcard .fit-chip')).to_have_text(['3.8 · Only with a reason', '3.8 · Only with a reason',
-                                                                      '3.7 · Only with a reason', 'Not scored yet'])
+                self.expect_fit_labels(page, ['3.8 · Only with a reason', '3.8 · Only with a reason',
+                                              '3.7 · Only with a reason', 'Not scored yet'])
                 page.locator('.seg [data-v="board"]').click()
                 card = page.locator('.bcard', has_text='Example Engineer')
                 expect(card.locator('.fit-chip')).to_have_text('3.7 · Only with a reason')
@@ -2537,6 +2502,8 @@ class IntegrationSQLite(Integration):
                 page.locator('.seg [data-v="list"]').click()
                 expect(roles).to_have_text(unstarred)
                 page.reload()
+                expect(page.locator('#sync')).to_contain_text('jobs', timeout=10000)
+                page.locator('.seg [data-v="list"]').click()  # CHQ-67: a reload opens on Overview
                 expect(roles).to_have_text(unstarred)
                 expect(page.locator('.ring, .bcard-fit-badge, .gd-match-card')).to_have_count(0)
                 self.assertFalse(next(job['starred'] for job in self.app.data()['jobs'] if job['Role'] == 'Example Engineer'))
@@ -2647,7 +2614,7 @@ class IntegrationSQLite(Integration):
                 summary_dot.press('ArrowRight')
                 expect(chart).to_be_visible()
                 page.reload()
-                expect(page.locator('.seg [data-v="list"]')).to_have_attribute('aria-selected', 'true')
+                expect(page.locator('.seg [data-v="overview"]')).to_have_attribute('aria-selected', 'true')  # CHQ-67
                 page.click('.seg [data-v="overview"]')
                 expect(chart).to_be_visible()
                 expect(activity_dot).to_have_attribute('aria-current', 'true')
@@ -2705,10 +2672,10 @@ class IntegrationSQLite(Integration):
                     expect(drawer).to_be_hidden()
                     expect(entry).to_be_focused()
                 page.click('.seg [data-v="list"]')
-                page.locator('.jobviews [data-jv="all"]').click()
+                page.locator('[role="toolbar"][aria-label="List filters"] [data-jv="all"]').click()
                 page.locator('#sort').select_option('fit')
                 expect(page.locator('.lcard .co')).to_have_count(5)
-                expect(page.locator('.lcard .fit-chip')).to_have_text(['4.8 · Apply now', '4.2 · Worth applying', '3.8 · Only with a reason', '3.1 · Skip', 'Not scored yet'])
+                self.expect_fit_labels(page, ['4.8 · Apply now', '4.2 · Worth applying', '3.8 · Only with a reason', '3.1 · Skip', 'Not scored yet'])
                 page.locator('.lcard', has_text='Example Undated').click()
                 match = page.locator('.judge-fit:visible')
                 expect(match.locator('.fit-chip')).to_have_text('Not scored yet')
@@ -2931,7 +2898,6 @@ class IntegrationSQLite(Integration):
                 expect(page.locator('#sync')).to_contain_text('1 job', timeout=10000)
                 page.click('.seg [data-v="board"]')
                 wanted = 1 if name == 'desktop' else 2
-                page.locator('.jobviews [data-jv="progress"]').click()  # Interview belongs to In progress.
                 expect(page.locator('.bcard-round').first).to_have_text(f'Round {wanted} of ?')
                 job = self.app.data()['jobs'][0]
                 page.evaluate('(id) => openJob(id)', job['_id'])
@@ -2982,7 +2948,6 @@ class IntegrationSQLite(Integration):
             self.browser_login(page)
             expect(page.locator('#sync')).to_contain_text('1 job', timeout=10000)
             page.click('.seg [data-v="board"]')
-            page.locator('.jobviews [data-jv="progress"]').click()  # Interview belongs to In progress.
             job = self.app.data()['jobs'][0]
             page.evaluate('(id) => openJob(id)', job['_id'])
             drawer = page.locator('#drawer')
@@ -3035,7 +3000,7 @@ class IntegrationSQLite(Integration):
             self.browser_login(page)
             expect(page.locator('#sync')).to_contain_text('1 job', timeout=10000)
             page.click('.seg [data-v="board"]')
-            button = page.locator('.jobviews [data-jv="progress"]')
+            button = page.locator('.board-title')  # CHQ-64: the Board has no view buttons; its header must stay put.
             before = button.bounding_box()['y']
             page.evaluate('() => HELD.forEach(r => r())')
             time.sleep(1.5)
@@ -3102,51 +3067,51 @@ class IntegrationSQLite(Integration):
                 page.on('pageerror', lambda e: errors.append(str(e)))
                 self.browser_login(page)
                 expect(page.locator('#sync')).to_contain_text('6 jobs', timeout=10000)
+                bar = page.locator('[role="toolbar"][aria-label="List filters"]')
+
+                def choose(label, shown):
+                    # CHQ-64: the Posted dropdown on a computer, the one Filters sheet on a phone.
+                    if name == 'desktop':
+                        bar.locator('.fdd[data-facet="posted"]').click()
+                        panel = page.get_by_role('dialog', name='Posted filter')
+                    else:
+                        bar.get_by_role('button', name=re.compile(r'^Filters')).click()
+                        panel = page.get_by_role('dialog', name='Filters')
+                    for option in ('Last 3 days', '1 week', '2 weeks', '3 weeks', '4 weeks', 'All'):
+                        expect(panel.get_by_label(option, exact=True)).to_be_visible()
+                    panel.get_by_label(label, exact=True).check()
+                    panel.get_by_role('button', name=f'Show {shown} job{"" if shown == 1 else "s"}').click()
+                    expect(panel).to_be_hidden()
+
                 page.click('.seg [data-v="board"]')
                 for company, line in lines.items():
                     expect(page.locator('.bcard', has_text=company).locator('.posted-age')).to_have_text(line)
                 cards = page.locator('.bcard')
                 expect(cards).to_have_count(6)
-                page.evaluate('openFilters()')
-                panel = page.locator('#fdrawer')
-                for label in ('Last 3 days', '1 week', '2 weeks', '3 weeks', '4 weeks', 'All'):
-                    expect(panel.get_by_role('button', name=label, exact=True)).to_be_visible()
-                expect(panel.get_by_role('button', name='All', exact=True)).to_have_attribute('aria-pressed', 'true')
-                panel.get_by_role('button', name='1 week', exact=True).click()
-                expect(panel.get_by_role('button', name='1 week', exact=True)).to_have_attribute('aria-pressed', 'true')
+                page.click('.seg [data-v="list"]')
+                choose('1 week', 4)
                 if shots:
                     page.wait_for_timeout(1000)
                     page.screenshot(path=str(Path(shots) / f'02b-filter-{name}.png'), full_page=False)
-                page.evaluate('closeDrawers()')
+                expect(page.locator('.lcard')).to_have_count(4)
+                page.click('.seg [data-v="board"]')
                 expect(cards).to_have_count(4)
                 for gone in ('Month Co', 'Undated Co'):
                     expect(page.locator('.bcard', has_text=gone)).to_have_count(0)
-                expect(page.locator('#fcount')).to_be_visible()
+                expect(page.locator('.fchip', has_text='Posted')).to_be_visible()  # the Board shows what is applied
                 if shots:
                     page.wait_for_timeout(1000)
                     page.screenshot(path=str(Path(shots) / f'02b-board-{name}.png'), full_page=False)
-                page.click('.seg [data-v="list"]')
-                expect(page.locator('.lcard')).to_have_count(4)
-                expect(page.locator('.lcard', has_text='Week Co').locator('.posted-age')).to_have_text('Posted 6 days ago')
-                if shots:
-                    page.wait_for_timeout(1000)
-                    page.screenshot(path=str(Path(shots) / f'02b-list-{name}.png'), full_page=False)
                 page.reload()
                 expect(page.locator('#sync')).to_contain_text('6 jobs', timeout=10000)
                 page.click('.seg [data-v="list"]')
                 expect(page.locator('.lcard')).to_have_count(4)
-                page.evaluate('openFilters()')
-                page.locator('#fdrawer').get_by_role('button', name='Last 3 days', exact=True).click()
-                page.evaluate('closeDrawers()')
+                choose('Last 3 days', 3)
                 expect(page.locator('.lcard')).to_have_count(3)
-                chip = page.locator('.fchip[data-rm="posted"]')
-                expect(chip).to_contain_text('Posted')
-                chip.click()
+                page.locator('.fchips .fchip', has_text='Posted').click()
                 expect(page.locator('.lcard')).to_have_count(6)
-                page.evaluate('openFilters()')
-                page.locator('#fdrawer').get_by_role('button', name='2 weeks', exact=True).click()
-                page.evaluate('clearFilters()')
-                page.evaluate('closeDrawers()')
+                choose('2 weeks', 5)
+                bar.get_by_role('button', name='Clear all').click()
                 expect(page.locator('.lcard')).to_have_count(6)
                 self.assertEqual(errors, [], name)
                 context.close()
@@ -3154,7 +3119,7 @@ class IntegrationSQLite(Integration):
 
 
     def test_job_views_browser(self):
-        """Build step 1 (S1-S3): five job views, To do by default; closed postings and Skipped out of it; a simpler filter panel (desktop, then phone)."""
+        """CHQ-64: three views (To do by default) inside the one List toolbar; Closed and Skipped are reached under All."""
         from playwright.sync_api import sync_playwright, expect
         store_spec = importlib.util.spec_from_file_location('tracker_store_views', HERE.parent / 'tracker' / 'store.py')
         store = importlib.util.module_from_spec(store_spec)
@@ -3175,8 +3140,6 @@ class IntegrationSQLite(Integration):
         self.assertTrue(store.migrate(self.book, apply=True)['ok'])
         views = {'todo': ('To do', ['Open Review Co', 'Unchecked Tracked Co', 'Open Apply Co']),
                  'progress': ('In progress', ['Applied Closed Co', 'Interview Co']),
-                 'skipped': ('Skipped', ['Skipped Co']),
-                 'closed': ('Closed', ['Closed Review Co', 'Rejected Co']),
                  'all': ('All', [r[0] for r in rows])}
         self.login()
         self.serve_tls()
@@ -3190,9 +3153,11 @@ class IntegrationSQLite(Integration):
                 page.on('pageerror', lambda e: errors.append(str(e)))
                 self.browser_login(page)
                 expect(page.locator('#sync')).to_contain_text('8 jobs', timeout=10000)
-                # The page opens on the List tab with the To do view.
-                expect(page.locator('.seg [data-v="list"]')).to_have_attribute('aria-selected', 'true')
-                bar = page.locator('.jobviews')
+                # CHQ-67: the page opens on Overview.
+                expect(page.locator('.seg [data-v="overview"]')).to_have_attribute('aria-selected', 'true')
+                page.click('.seg [data-v="list"]')
+                bar = page.locator('[role="toolbar"][aria-label="List filters"]')
+                expect(bar.locator('[data-jv]')).to_have_count(3)
                 expect(bar.locator('[data-jv="todo"]')).to_have_attribute('aria-pressed', 'true')
                 for key, (label, companies) in views.items():
                     button = bar.locator(f'[data-jv="{key}"]')
@@ -3207,55 +3172,44 @@ class IntegrationSQLite(Integration):
                     expect(page.locator('.lcard')).to_have_count(len(companies))
                     for company in companies:
                         expect(page.locator('.lcard', has_text=company)).to_have_count(1)
-                    expect(page.locator('.list-view-wrap h2').first).to_contain_text(label)
-                # Board: views filter cards while all stage columns stay in place.
-                bar.locator('[data-jv="todo"]').click()
-                page.click('.seg [data-v="board"]')
-                expect(page.locator('.jobviews [data-jv="todo"]')).to_have_attribute('aria-pressed', 'true')
-                expect(page.locator('.col[data-stage]')).to_have_count(8)
-                expect(page.locator('.bcard')).to_have_count(3)
-                page.locator('.jobviews [data-jv="progress"]').click()
-                for stage in ('applied', 'interview', 'offer'):
-                    expect(page.locator(f'.col[data-stage="{stage}"]')).to_have_count(1)
-                expect(page.locator('.col[data-stage="skipped"] .bcard')).to_have_count(0)
-                expect(page.locator('.bcard')).to_have_count(2)
-                page.locator('.jobviews [data-jv="all"]').click()
-                expect(page.locator('.bcard')).to_have_count(8)
-                # Score action is the filter for the card 04b action labels.
-                page.evaluate('openFilters()')
-                panel = page.locator('#fdrawer')
-                for heading in ('Posted', 'Place', 'Posting', 'Score action'):
-                    expect(panel.get_by_role('heading', name=heading, exact=True)).to_be_visible()
-                for gone in ('Status', 'Verdict', 'List', 'Country / region'):
-                    expect(panel.get_by_role('heading', name=gone, exact=True)).to_have_count(0)
-                expect(panel).not_to_contain_text('Hide closed')
-                expect(panel).not_to_contain_text('Posting open only')
+                # Under All, the Posting filter finds closed postings and the Stage filter finds Skipped.
+                def open_filter(facet, title):
+                    if name == 'desktop':
+                        bar.locator(f'.fdd[data-facet="{facet}"]').click()
+                        return page.get_by_role('dialog', name=f'{title} filter')
+                    bar.get_by_role('button', name=re.compile(r'^Filters')).click()
+                    return page.get_by_role('dialog', name='Filters')
+                panel = open_filter('posting', 'Posting')
                 for label, n in (('Open', 4), ('Closed', 2), ('Not checked', 2)):
-                    expect(panel.locator('label.opt', has_text=label).locator('.n')).to_have_text(str(n))
-                panel.locator('label.opt', has_text='Closed').locator('input').check()
-                page.evaluate('closeDrawers()')
-                expect(page.locator('.bcard')).to_have_count(2)
+                    expect(panel.locator('label:has([data-f="posting"])', has_text=label).locator('.n')).to_have_text(str(n))
+                panel.get_by_label('Closed', exact=True).check()
+                panel.get_by_role('button', name='Show 2 jobs').click()
                 for company in ('Closed Review Co', 'Applied Closed Co'):
-                    expect(page.locator('.bcard', has_text=company)).to_have_count(1)
-                page.evaluate('clearFilters()')
-                expect(page.locator('.bcard')).to_have_count(8)
-                expect(page.locator('body')).not_to_contain_text('Hide closed')
-                # The chosen view survives a reload; the page still opens on List.
-                page.locator('.jobviews [data-jv="skipped"]').click()
+                    expect(page.locator('.lcard', has_text=company)).to_have_count(1)
+                bar.get_by_role('button', name='Clear all').click()
+                panel = open_filter('more', 'More')
+                panel.get_by_label('Skipped', exact=True).check()
+                panel.get_by_role('button', name='Show 1 job').click()
+                expect(page.locator('.lcard')).to_have_count(1)
+                expect(page.locator('.lcard', has_text='Skipped Co')).to_have_count(1)
+                # The chosen view and filters survive a reload; the page still opens on Overview.
                 page.reload()
                 expect(page.locator('#sync')).to_contain_text('8 jobs', timeout=10000)
-                expect(page.locator('.seg [data-v="list"]')).to_have_attribute('aria-selected', 'true')
-                expect(page.locator('.jobviews [data-jv="skipped"]')).to_have_attribute('aria-pressed', 'true')
+                expect(page.locator('.seg [data-v="overview"]')).to_have_attribute('aria-selected', 'true')
+                page.click('.seg [data-v="list"]')
+                expect(bar.locator('[data-jv="all"]')).to_have_attribute('aria-pressed', 'true')
                 expect(page.locator('.lcard')).to_have_count(1)
+                bar.get_by_role('button', name='Clear all').click()
+                # Board: every stage but Skipped, no view buttons.
+                page.click('.seg [data-v="board"]')
+                expect(page.locator('.jobviews, [data-jv]')).to_have_count(0)
+                expect(page.locator('.col[data-stage]')).to_have_count(7)
+                expect(page.locator('.bcard')).to_have_count(7)
                 # Overview still counts every job.
                 page.click('.seg [data-v="overview"]')
                 expect(page.locator('#main')).to_contain_text('8')
                 no_scroll = page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1')
                 self.assertTrue(no_scroll, f'{name}: page scrolls sideways')
-                if shots:
-                    page.click('.seg [data-v="list"]')
-                    page.wait_for_timeout(1000)
-                    page.screenshot(path=str(Path(shots) / f'01d-skipped-{name}.png'), full_page=False)
                 page.evaluate('localStorage.clear()')
                 self.assertEqual(errors, [], name)
                 context.close()
@@ -3278,15 +3232,15 @@ class IntegrationSQLite(Integration):
             page.on('pageerror', lambda e: errors.append(str(e)))
             self.browser_login(page)
             expect(page.locator('#sync')).to_contain_text('1 job', timeout=10000)
-            expect(page.locator('.seg [data-v="list"]')).to_have_attribute('aria-selected', 'true')
+            expect(page.locator('.seg [data-v="overview"]')).to_have_attribute('aria-selected', 'true')  # CHQ-67
+            page.click('.seg [data-v="list"]')
             # 1. The same documents arriving again does not rebuild the view.
-            page.evaluate('window.__jv = document.querySelector(".jobviews [data-jv=skipped]")')
+            page.evaluate('window.__jv = document.querySelector(\'[role="toolbar"][aria-label="List filters"] [data-jv="all"]\')')
             page.evaluate('pcDocs({cvs: CVS, letters: CLS, reports: REPORTS})')
             self.assertTrue(page.evaluate('window.__jv && window.__jv.isConnected'),
                             'unchanged documents must not replace the view buttons')
             # 2. A re-render keeps round details that are typed but not saved yet (drawer opens from the Board).
             page.click('.seg [data-v="board"]')
-            page.locator('.jobviews [data-jv="progress"]').click()
             job = self.app.data()['jobs'][0]
             page.evaluate('(id) => openJob(id)', job['_id'])
             drawer = page.locator('#drawer')

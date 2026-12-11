@@ -78,8 +78,9 @@ def main():
     # Data: the PC adapter instead of the plain tracker server
     h = resub(h, r"/\* ---------- data ---------- \*/.*?(?=/\* ---------- writes ---------- \*/)", lambda _: read("pc-data.js"))
     h = sub(h, 'const key=j=>j._sheet+"|"+j._row;', "const key=j=>j._id;")
-    h = sub(h, 'S.q="";S.view="list";S.attention=false;',
-            'S.q="";S.view="list";S.attention=false;{const v=location.hash.slice(1);if(["overview","list","board","contacts","search","review"].includes(v))S.view=v}')
+    h = sub(h, 'S.q="";S.view="overview";S.group="none";',
+            'S.q="";S.view="overview";S.group="none";\n'
+            '{const v=location.hash.slice(1);if(["overview","list","board","contacts","search","review","to-review","fit-checks"].includes(v))S.view=v}')
     h = sub(h, "const p={sheet:j._sheet,row:j._row,status:s,expect:{Company:j.Company,Role:j.Role}};", "const p={id:j._id,sheet:j._sheet,status:s};")
     h = sub(h, 'post("/api/update",{sheet:j._sheet,row:j._row,note:txt,expect:{Company:j.Company,Role:j.Role}})', 'post("/api/update",{id:j._id,sheet:j._sheet,note:txt})')
     h = sub(h, "if(ok){j.Notes=txt;j._noteSaved=true;", "if(ok){j.Notes=txt;j._noteSaved=true;NOTED.add(j._id);{const c=byKey(j._id);if(c){c.Notes=txt;c._noteSaved=true}}")
@@ -91,13 +92,11 @@ def main():
 
     # Views
     h = sub(h, 'function renderInner(){const js=filtered();$$(".seg button").forEach(b=>b.setAttribute("aria-selected",b.dataset.v===S.view));\n'
-               ' const ac=activeCount();$("#fcount").hidden=!ac;$("#fcount").textContent=ac;$("#fbtn").hidden=S.view==="contacts";\n'
                ' activebar();const m=$("#main");',
             'function renderInner(){const js=filtered();$$(".seg button").forEach(b=>b.setAttribute("aria-selected",b.dataset.v===S.view));\n'
             ' viewShown();const tool=TOOL_VIEWS.includes(S.view);$("#main").hidden=tool;$("#v-search").hidden=S.view!=="search";$("#v-review").hidden=S.view!=="review";$(".search").hidden=tool;\n'
-            ' const ac=activeCount();$("#fcount").hidden=!ac;$("#fcount").textContent=ac;$("#fbtn").hidden=S.view==="contacts"||tool;\n'
             ' activebar();if(tool||!READY){save();return}const m=$("#main");')
-    h = sub(h, '$("#activebar").innerHTML=ch.length&&S.view!=="contacts"?', '$("#activebar").innerHTML=ch.length&&S.view!=="contacts"&&!TOOL_VIEWS.includes(S.view)?')
+    h = sub(h, '$("#activebar").innerHTML=chips&&S.view!=="contacts"?', '$("#activebar").innerHTML=chips&&S.view!=="contacts"&&!TOOL_VIEWS.includes(S.view)?')
     h = sub(h, 'if(/^[1-4]$/.test(e.key)){S.view=["overview","list","board","contacts"][+e.key-1];',
             'if(/^[1-6]$/.test(e.key)){S.view=["overview","list","board","contacts","search","review"][+e.key-1];')
     h = sub(h, "<dt>Spreadsheet</dt><dd>${esc(j._sheet)}, row ${j._row}${j[\"#\"]?` (#${esc(j[\"#\"])})`:\"\"}</dd>",
@@ -125,23 +124,14 @@ def main():
     h = sub(h, "function openJob(k){const j=byKey(k);if(!j)return;S.sel=k;", "function openJob(k){const j=byKey(k);if(!j||keepNotes(k))return;S.sel=k;")
     h = sub(h, """const dr=$("#drawer");const ta=dr.querySelector("textarea[data-dirty='1']");if(ta&&dr.dataset.k===key(j))return;""", """const dr=$("#drawer");if(keepLive(dr,j))return;""")
     h = sub(h, """setTimeout(()=>$("#drawer .dr-close button")?.focus(),50)""", """setTimeout(()=>$('#drawer [data-act="close"]')?.focus(),50)""")
-    # Toast: touch never holds it open (sticky :hover); dismissing drops focus so the next one can hide.
-    h = sub(h, '$("#tx").onclick=()=>{clearTimeout(tT);t.classList.remove("on")};', '$("#tx").onclick=tOff;')
-    h = sub(h, 'tMs=err?7000:3200;if(!t.matches(":hover,:focus-within"))tHide();else clearTimeout(tT)}',
-            "tMs=err?7000:3200;if(tHold)clearTimeout(tT);else tHide()}")
-    h = sub(h, '$("#toast").addEventListener("mouseenter",()=>clearTimeout(tT));$("#toast").addEventListener("mouseleave",tHide);\n'
-               '$("#toast").addEventListener("focusin",()=>clearTimeout(tT));$("#toast").addEventListener("focusout",tHide);',
-            'let tHold=false;const tOff=()=>{clearTimeout(tT);tHold=false;const t=$("#toast");t.classList.remove("on");if(t.contains(document.activeElement))document.activeElement.blur()};\n'
-            '$("#toast").addEventListener("pointerenter",e=>{if(e.pointerType==="mouse"){tHold=true;clearTimeout(tT)}});$("#toast").addEventListener("pointerleave",e=>{if(e.pointerType==="mouse"){tHold=false;tHide()}});\n'
-            '$("#toast").addEventListener("focusin",e=>{if(e.target.matches(":focus-visible")){tHold=true;clearTimeout(tT)}});$("#toast").addEventListener("focusout",()=>{if(tHold){tHold=false;tHide()}});')
     # Status: a second pick during a save runs right after it; the date field has one rule and refuses the future.
     h = sub(h, "const k=key(j);if(PENDING.has(k))return;\n", 'const k=key(j);if(PENDING.has(k)){if(date===undefined)NEXT.set(k,s);else{toast("Still saving the last change. Try again in a moment.");render()}return}\n')
-    h = sub(h, 'if(!ok){cur["My status"]=prev.status;cur["Date applied"]=prev.date;render();return}\n const msg=', 'if(!ok){NEXT.delete(k);cur["My status"]=prev.status;cur["Date applied"]=prev.date;render();return}\n const msg=')
-    h = sub(h, " toast(msg);\n}", " toast(msg);\n if(NEXT.has(k)){const n=NEXT.get(k);NEXT.delete(k);setStatus(cur,n)}\n}")
+    h = sub(h, 'if(!ok){cur["My status"]=prev.status;cur["Date applied"]=prev.date;render();return}',
+            'if(!ok){NEXT.delete(k);cur["My status"]=prev.status;cur["Date applied"]=prev.date;render();return}')
+    h = sub(h, '  toast(msg);\n }\n}', '  toast(msg);\n }\n if(NEXT.has(k)){const n=NEXT.get(k);NEXT.delete(k);setStatus(cur,n)}\n}')
     h = sub(h, "const PENDING=new Set();", "const PENDING=new Set(),NEXT=new Map();")
     h = sub(h, 'if(t.hasAttribute("data-date")){const j=byKey(t.closest("[data-k]").dataset.k);setStatus(j,j["My status"],{date:t.value});return}', 'if(t.hasAttribute("data-date")){dateChanged(t);return}')
     # Board: a direct way to move a card by touch, and wording that fits the device.
-    h = sub(h, 'Also in ${j._sib.length} place${j._sib.length>1?"s":""}</span>`:""}</div></div>', 'Also in ${j._sib.length} place${j._sib.length>1?"s":""}</span>`:""}</div>${opts.drag?moveSel(j):""}</div>')
     h = sub(h, '<div class="col-empty">${s.id==="tracked"?"No saved jobs":"Drag a card here"}</div>', '<div class="col-empty">${s.id==="tracked"?"No saved jobs":`<span class="h-desk">Drag a card here</span><span class="h-touch">Nothing here yet</span>`}</div>')
     h = sub(h, '<p class="hint">Drag cards between', '<p class="hint h-desk">Drag cards between')
     h = sub(h, 'return`<div class="board" role="list">', 'return`<p class="hint h-touch">Scroll sideways for more stages. Tap a card for details, or use Move… on it.</p><div class="board" role="list">')
