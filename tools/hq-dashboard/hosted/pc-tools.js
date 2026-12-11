@@ -10,6 +10,7 @@ async function pcState(){
 }
 async function pcInit(){
  pcReviewInit();
+ fitChecksDraftInit();
  CAP.sample={};CAP.downloads={};
  CAP.db={doc:path=>({update:async patch=>{
   if(!path.startsWith('postings/')||Object.keys(patch).some(k=>k!=='jobId'))throw Error('This change requires a separate reviewer.');
@@ -74,7 +75,8 @@ async function pcDownload(url,fallback,button){if(PCDL.has(url))return;PCDL.add(
  catch(x){toast(x.message||'Could not download this file.',true)}finally{PCDL.delete(url);if(button)button.disabled=false}}
 downloadCv=async function(id){return pcDownload('/api/cvs/'+encodeURIComponent(id),'CV.docx',null)};
 /* "Check fit and create CV" never inherits a pending "Write a cover letter". */
-const pcReviewFromJob=reviewFromJob;reviewFromJob=function(j){PC_LETTER='';return pcReviewFromJob(j)};
+let PC_FIT_DRAFT_FROM_LETTER=false;
+const pcReviewFromJob=reviewFromJob;reviewFromJob=function(j){PC_LETTER='';if(!PC_FIT_DRAFT_FROM_LETTER&&j&&j._id&&typeof fitChecksDraftRecordClick==='function')fitChecksDraftRecordClick(j);return pcReviewFromJob(j)};
 let PC_TRIM=null;
 function pcTrimCard(record){
  const fit=record?.fit,warning=fit?.cv_page_warning;
@@ -132,7 +134,8 @@ function pcDocs(data){
  $('#cvs').innerHTML=CVS.length?`<ul class="cvl">${CVS.map(d=>{const rationale=REPORTS.find(r=>r.cv_id===d.id);const row=pcDocRow(d,'cl');return rationale?row.replace('</li>',`<button class="btn ghost pc-dl" type="button" data-pc-report="${esc(rationale.id)}" data-fmt="md" aria-label="Download rationale notes for ${esc(d.title)}">${IC.dl}<span>Notes .md</span></button></li>`):row}).join('')}</ul>`:'<p class="mut">No CV files yet.</p>';
  $('#cls').innerHTML=CLS.length?`<ul class="cvl">${CLS.map(d=>pcDocRow(d,'cv')).join('')}</ul>`:'<p class="mut">No cover letter files yet.</p>';
  $('#reports').innerHTML=REPORTS.length?`<ul class="cvl">${REPORTS.map(r=>`<li><span class="t"><b>${esc(r.title)}</b><small>${esc(pcDate(r.updated))}</small></span><span class="pc-acts"><button class="btn" type="button" data-pc-read="${esc(r.id)}">Read</button><button class="btn ghost pc-dl" type="button" data-pc-report="${esc(r.id)}" data-fmt="md">${IC.dl}<span>.md</span></button><button class="btn ghost pc-dl" type="button" data-pc-report="${esc(r.id)}" data-fmt="docx">${IC.dl}<span>.docx</span></button></span></li>`).join('')}</ul>`:'<p class="mut">No reports yet.</p>';
- if(READY&&($('#drawer').classList.contains('on')||S.view==='list'))render()}
+ if(READY&&($('#drawer').classList.contains('on')||S.view==='list'))render();
+ if(READY&&S.view==='fit-checks'&&typeof renderFitChecksDraftView==='function')renderFitChecksDraftView()}
 gotCvs=function(files){pcDocs({cvs:files,letters:CLS,reports:REPORTS})};
 function pcJobSiteDocs(j){const docs=[...CVS,...CLS],newest=(a,b)=>String(b.created||b.updated).localeCompare(String(a.created||a.updated));
  return docs.filter(d=>d.made_by==='site'&&d.job_id===j._id).sort(newest)}
@@ -147,7 +150,8 @@ function pcJobDocs(j){const docs=[...CVS,...CLS],newest=(a,b)=>String(b.created|
 function pcWriteLetter(j){
  const done=POSTINGS.filter(p=>p.jobId===j._id).sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||'')))[0];
  if(done){if($('#drawer').classList.contains('on')&&closeDrawers()===false)return;S.view='review';render();CUR=done;openSent();return}
- reviewFromJob(j);if(S.view!=='review')return;PC_LETTER=j._id;
+ PC_FIT_DRAFT_FROM_LETTER=true;try{reviewFromJob(j)}finally{PC_FIT_DRAFT_FROM_LETTER=false}
+ if(S.view!=='review')return;PC_LETTER=j._id;
  const h=$('#r-hint');h.textContent='Writing a cover letter for '+(j.Company||'this job')+'. Paste the posting text or add a photo, then tap Analyze. Next you choose what the letter should transmit; nothing is written before that.';h.hidden=false}
 function pcRuns(el,runs){for(const r of Array.isArray(runs)?runs:[]){const t=String(r[0]??'');if(r[1]){const b=document.createElement('b');b.textContent=t;el.append(b)}else el.append(document.createTextNode(t))}}
 function pcReport(view){const box=$('#report-view');box.replaceChildren();
@@ -226,9 +230,12 @@ $('.seg').addEventListener('click',e=>{if(e.target.closest('[data-v="search"]'))
 const pcTrackerRender=renderInner;
 renderInner=function(){
  const section=$('#v-to-review'),show=S.view==='to-review',wasHidden=section.hidden;
+ const fcSection=$('#v-fit-checks'),fcShow=S.view==='fit-checks';
  pcTrackerRender();
  section.hidden=!show;
+ if(fcSection)fcSection.hidden=!fcShow;
  if(show&&wasHidden)pcReviewRefresh();
+ if(fcShow&&typeof renderFitChecksDraftView==='function')renderFitChecksDraftView();
 };
 
 async function pcReviewInit(){
@@ -248,6 +255,8 @@ async function pcReviewInit(){
  tab.append(label);
  tab.onclick=()=>{S.view='to-review';render()};
  $('.seg').append(tab);
+ if(typeof enhanceSidebarNav==='function')enhanceSidebarNav();
+ if(typeof applySidebarOrder==='function')applySidebarOrder();
  if(location.hash==='#to-review')tab.click();
 }
 
@@ -550,4 +559,297 @@ async function openPcSettings(trigger){
   $('#pc-s-engine').textContent='Configure your AI provider, payment method, and ChatGPT account.';
   setSettingsStatus(error.message,true);
  }
+}
+
+/* Frontend draft preview section: Fit checks (queued "Check fit and create CV" roles + tailored CVs).
+   Cleanly isolated with fitChecksDraft* helpers for straightforward backend endpoint wiring later. */
+const FC_DRAFT_STATE={filter:'all',selected:''};
+let FC_DRAFT_WRAPPED_POSTINGS=false;
+function fitChecksDraftStarSvg(){
+ return '<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
+}
+function fitChecksDraftQueue(){
+ const raw=typeof store!=='undefined'&&store.get?store.get('fitCheckDraftQueue',[]):[];
+ return Array.isArray(raw)?raw:[];
+}
+function fitChecksDraftRecordClick(job){
+ if(!job||!job._id||typeof store==='undefined'||!store.set)return;
+ const entry={jobId:String(job._id),company:String(job.Company||''),title:String(job.Role||job.Title||''),clickedAt:nowISO(),source:'ui_draft_click'};
+ const next=[entry,...fitChecksDraftQueue().filter(x=>x&&String(x.jobId)!==entry.jobId)].slice(0,100);
+ store.set('fitCheckDraftQueue',next);
+ if(S.view==='fit-checks')renderFitChecksDraftView();
+}
+function fitChecksDraftItems(){
+ const jobsById=new Map((D&&Array.isArray(D.jobs)?D.jobs:[]).map(j=>[String(j._id),j]));
+ const byKey=new Map();
+ const ensureItem=(key,jobId)=>{
+  if(!byKey.has(key)){
+   byKey.set(key,{
+    id:key,
+    jobId:jobId||'',
+    job:jobId?jobsById.get(String(jobId))||null:null,
+    posting:null,
+    cvDoc:null,
+    clDoc:null,
+    draftClick:null,
+    timestamp:''
+   });
+  }
+  return byKey.get(key);
+ };
+ for(const q of fitChecksDraftQueue()){
+  if(!q||!q.jobId)continue;
+  const item=ensureItem('job:'+q.jobId,String(q.jobId));
+  item.draftClick=q;
+  item.timestamp=String(q.clickedAt||'');
+ }
+ for(const d of (Array.isArray(CVS)?CVS:[])){
+  if(!d||d.made_by!=='site'||!d.job_id)continue;
+  const key='job:'+d.job_id;
+  const item=ensureItem(key,String(d.job_id));
+  if(!item.cvDoc||String(d.created||'').localeCompare(String(item.cvDoc.created||''))>0)item.cvDoc=d;
+  if(!item.timestamp||String(d.created||'').localeCompare(item.timestamp)>0)item.timestamp=String(d.created||'');
+ }
+ for(const d of (Array.isArray(CLS)?CLS:[])){
+  if(!d||d.made_by!=='site'||!d.job_id)continue;
+  const key='job:'+d.job_id;
+  if(byKey.has(key)){
+   const item=byKey.get(key);
+   if(!item.clDoc||String(d.created||'').localeCompare(String(item.clDoc.created||''))>0)item.clDoc=d;
+  }
+ }
+ for(const p of (Array.isArray(POSTINGS)?POSTINGS:[])){
+  if(!p)continue;
+  const jid=p.jobId?String(p.jobId):'';
+  const hasFit=!!(p.fit&&(p.fit.decision||p.fit.summary||(p.fit.matches&&p.fit.matches.length)||(p.fit.gaps&&p.fit.gaps.length)||p.fit.cv_markdown));
+  const key=jid?'job:'+jid:'post:'+p._id;
+  if(!hasFit&&!byKey.has(key))continue;
+  const item=ensureItem(key,jid);
+  if(!item.posting||String(p.createdAt||'').localeCompare(String(item.posting.createdAt||''))>0)item.posting=p;
+  if(!item.timestamp||String(p.createdAt||'').localeCompare(item.timestamp)>0)item.timestamp=String(p.createdAt||'');
+ }
+ return Array.from(byKey.values()).map(item=>{
+  const p=item.posting,fit=(p&&p.fit)||{},j=item.job;
+  const judge=j&&j.judgement&&typeof j.judgement==='object'?j.judgement:null;
+  const jAction=j&&typeof fitAction==='function'?fitAction(j):String(judge?.action||'');
+  const jScore=j&&typeof fitScore==='function'?fitScore(j):judge?.score;
+  let decision=String(fit.decision||p?.decision||'').toUpperCase();
+  if(!decision&&jAction&&jAction!=='Unscored'){
+   if(/apply/i.test(jAction))decision='STRONG';
+   else if(/skip|reject/i.test(jAction))decision='SKIP';
+   else decision='STRETCH';
+  }
+  const jReasons=Array.isArray(judge?.reasons)?judge.reasons:[];
+  const jReqs=Array.isArray(judge?.requirements)?judge.requirements:[];
+  const jNotes=Array.isArray(judge?.notes)?judge.notes:[];
+  const matches=(Array.isArray(fit.matches)&&fit.matches.length)?fit.matches:[
+   ...jReasons.map(r=>[r.text,r.quote?`“${r.quote}”`:''].filter(Boolean).join(' ')),
+   ...jReqs.filter(r=>r.state==='supported'||r.state==='adjacent').map(r=>`${r.state==='supported'?'Supported':'Close'}: ${r.text}${r.years?' ('+r.years+')':''}`)
+  ];
+  const gaps=(Array.isArray(fit.gaps)&&fit.gaps.length)?fit.gaps:jReqs.filter(r=>r.state==='gap'||r.state==='unknown').map(r=>`${r.state==='gap'?'Missing':'Unclear'}: ${r.text}${r.note?' — '+r.note:''}`);
+  const flags=(Array.isArray(fit.flags)&&fit.flags.length)?fit.flags:jNotes.map(n=>String(n));
+  const cvEdits=Array.isArray(fit.cv_edits)?fit.cv_edits:[];
+  const cvMarkdown=String(fit.cv_markdown||'').trim();
+  const hasCv=!!(item.cvDoc||cvMarkdown);
+  const status=hasCv?'cv':((decision||matches.length||gaps.length)?'analyzed':'queued');
+  const title=String(j?.Role||j?.Title||p?.title||item.draftClick?.title||item.cvDoc?.title||'Checked role');
+  const company=String(j?.Company||p?.company||item.draftClick?.company||'Company');
+  const place=String(j?.Where||p?.location||'');
+  const judgeSummary=judge&&Number.isFinite(jScore)?`Score ${jScore.toFixed(1)} · ${jAction}${jReasons[0]?.text?' — '+jReasons[0].text:''}`:'';
+  const summary=typeof fit.summary==='string'&&fit.summary.trim()?fit.summary.trim():judgeSummary;
+  return {
+   ...item,
+   title,company,place,decision,summary,matches,gaps,flags,cvEdits,cvMarkdown,hasCv,status,
+   locationOk:fit.location_ok
+  };
+ }).sort((a,b)=>String(b.timestamp||'').localeCompare(String(a.timestamp||''))||a.company.localeCompare(b.company));
+}
+function fitChecksDraftDecisionBadge(decision,status){
+ if(decision==='STRONG')return '<span class="fc-badge ok">Strong fit</span>';
+ if(decision==='STRETCH')return '<span class="fc-badge warn">Stretch</span>';
+ if(decision==='SKIP')return '<span class="fc-badge bad">Low fit</span>';
+ if(status==='cv')return '<span class="fc-badge blue">CV created</span>';
+ return '<span class="fc-badge">Queued in List</span>';
+}
+function renderFitChecksDraftView(){
+ const root=$('#v-fit-checks');
+ if(!root||root.hidden)return;
+ const items=fitChecksDraftItems();
+ const counts={
+  all:items.length,
+  cv:items.filter(x=>x.hasCv).length,
+  analyzed:items.filter(x=>x.status!=='queued').length,
+  queued:items.filter(x=>x.status==='queued').length
+ };
+ const filtered=items.filter(x=>{
+  if(FC_DRAFT_STATE.filter==='cv')return x.hasCv;
+  if(FC_DRAFT_STATE.filter==='analyzed')return x.status!=='queued';
+  if(FC_DRAFT_STATE.filter==='queued')return x.status==='queued';
+  return true;
+ });
+ const pool=filtered.length?filtered:items;
+ let selected=pool.find(x=>x.id===FC_DRAFT_STATE.selected)||filtered[0]||null;
+ if(selected)FC_DRAFT_STATE.selected=selected.id;
+ const strongCount=items.filter(x=>x.decision==='STRONG').length;
+ const gapCount=items.filter(x=>x.decision==='STRETCH'||x.gaps.length||x.flags.length).length;
+ const listHtml=filtered.map(item=>{
+  const active=selected&&selected.id===item.id?' on':'';
+  return `<button type="button" class="fc-item${active}" data-fc-select="${esc(item.id)}" aria-pressed="${selected&&selected.id===item.id?'true':'false'}">
+   <div class="fc-item-top">
+    <span class="fc-item-title">${esc(item.title)}</span>
+    ${fitChecksDraftDecisionBadge(item.decision,item.status)}
+   </div>
+   <div class="fc-item-co">
+    <span>${esc(item.company)}</span>
+    ${item.place?`<span>·</span><span>${esc(item.place)}</span>`:''}
+   </div>
+   <div class="fc-item-tags">
+    ${item.cvDoc?'<span class="fc-badge blue">CV .docx ready</span>':(item.cvMarkdown?'<span class="fc-badge blue">CV draft ready</span>':'')}
+    ${item.draftClick?'<span class="fc-badge">Checked from List</span>':''}
+    ${item.matches.length?`<span class="fc-badge">${item.matches.length} matched</span>`:''}
+   </div>
+  </button>`;
+ }).join('');
+ let detailHtml='';
+ if(!items.length){
+  detailHtml=`<div class="fc-empty">
+   <h3>No Fit checks recorded yet</h3>
+   <p>Open any role in List and click “Check fit and create CV”. Every evaluated role and tailored CV will appear here with its detailed breakdown.</p>
+   <button type="button" class="btn primary" data-fc-go-list="1">Open List</button>
+  </div>`;
+ }else if(!filtered.length){
+  detailHtml=`<div class="fc-empty">
+   <h3>No roles match this filter</h3>
+   <p>Switch back to All to inspect the ${items.length} tracked ${items.length===1?'role':'roles'}.</p>
+   <button type="button" class="btn ghost" data-fc-filter="all">Show all roles</button>
+  </div>`;
+ }else if(selected){
+  const j=selected.job,p=selected.posting;
+  const stage=String(j?.['My status']||'').trim();
+  const whenText=selected.timestamp?pcDate(selected.timestamp):'';
+  const locNote=selected.locationOk===true?'Location confirmed compatible':(selected.locationOk===false?'Location mismatch flagged':'');
+  const docFacts=selected.cvDoc?`Generated ${esc(selected.cvDoc.file||'CV.docx')} on ${esc(pcDate(selected.cvDoc.created))}`:'';
+  const excerpt=selected.cvMarkdown?selected.cvMarkdown.slice(0,1800)+(selected.cvMarkdown.length>1800?'\n…':''):'';
+  detailHtml=`<article class="fc-detail" aria-label="Fit specification for ${esc(selected.title)}">
+   <div class="fc-detail-head">
+    <div class="fc-detail-title">
+     <h3>${esc(selected.title)}</h3>
+     <div class="fc-detail-meta">
+      <strong>${esc(selected.company)}</strong>
+      ${selected.place?`<span>·</span><span>${esc(selected.place)}</span>`:''}
+      ${stage?`<span>·</span><span>Stage: ${esc(stage)}</span>`:''}
+      ${whenText?`<span>·</span><span>Updated ${esc(whenText)}</span>`:''}
+     </div>
+    </div>
+    <div class="fc-detail-actions">
+     ${selected.cvDoc?`<button type="button" class="btn primary" data-pc-file="${esc(selected.cvDoc.id)}" data-kind="cv">${IC.dl}Download CV (.docx)</button>`:''}
+     ${selected.cvMarkdown?`<button type="button" class="btn ghost" data-fc-copy-md="${esc(selected.id)}">Copy CV Markdown</button>`:''}
+     ${j?`<button type="button" class="btn ghost" data-fc-open-list="${esc(j._id)}">Inspect in List</button>`:''}
+     ${p?`<button type="button" class="btn ghost" data-fc-open-doc="${esc(p._id)}">Open in Documents</button>`:''}
+     ${j&&!selected.hasCv?`<button type="button" class="btn primary" data-fc-run-fit="${esc(j._id)}">Run AI Fit Check</button>`:''}
+    </div>
+   </div>
+   <div class="fc-spec-grid">
+    <section class="fc-spec-sec full">
+     <h4>Fit Verdict & Summary</h4>
+     <div class="fc-item-tags">${fitChecksDraftDecisionBadge(selected.decision,selected.status)}${locNote?`<span class="fc-badge">${esc(locNote)}</span>`:''}${selected.cvDoc?'<span class="fc-badge blue">Site-built CV (.docx)</span>':''}</div>
+     <p class="fc-spec-copy">${esc(selected.summary||(selected.status==='queued'?'Queued from List via “Check fit and create CV”. Run Analyze & Create CV to populate full AI match criteria and generate a tailored .docx CV.':'Site-built CV is available for this role. Run or re-open this role in Documents for full requirement notes.'))}</p>
+    </section>
+    <section class="fc-spec-sec">
+     <h4>Matched Strengths (${selected.matches.length})</h4>
+     ${selected.matches.length?`<ul class="fc-req-list">${selected.matches.map(m=>`<li>${esc(m)}</li>`).join('')}</ul>`:'<p class="fc-spec-copy">No structured match bullets stored for this item yet.</p>'}
+    </section>
+    <section class="fc-spec-sec">
+     <h4>Gaps & Screening Flags (${selected.gaps.length+selected.flags.length})</h4>
+     ${(selected.gaps.length||selected.flags.length)?`<ul class="fc-req-list">${[...selected.gaps,...selected.flags].map(g=>`<li>${esc(g)}</li>`).join('')}</ul>`:'<p class="fc-spec-copy">No gaps or screening flags recorded.</p>'}
+    </section>
+    <section class="fc-spec-sec full">
+     <h4>Tailored CV Specification</h4>
+     ${docFacts?`<p class="fc-spec-copy">${docFacts}</p>`:''}
+     ${selected.cvEdits.length?`<ul class="fc-req-list">${selected.cvEdits.map(e=>`<li>${esc(e)}</li>`).join('')}</ul>`:(!docFacts&&!excerpt?'<p class="fc-spec-copy">No tailored CV edits generated yet.</p>':'')}
+     ${excerpt?`<pre class="fc-cv-preview">${esc(excerpt)}</pre>`:''}
+    </section>
+   </div>
+  </article>`;
+ }
+ const filters=[
+  ['all','All',counts.all],
+  ['cv','CV Ready',counts.cv],
+  ['analyzed','Analyzed',counts.analyzed],
+  ['queued','Queued',counts.queued]
+ ];
+ root.innerHTML=`<header class="fc-head">
+  <div class="fc-head-t">
+   <div class="fc-title-row">
+    <h2>Fit checks</h2>
+    <span class="fc-draft-pill">Frontend Draft · Local Preview</span>
+   </div>
+   <p class="fc-sub">In-depth view of roles checked via “Check fit and create CV” and site-tailored CVs. Clicks in List are tracked locally until wired to a dedicated backend route.</p>
+  </div>
+ </header>
+ <div class="fc-stats">
+  <div class="fc-stat"><span class="k">Tracked Roles</span><span class="v">${counts.all}</span><span class="s">Checked or CV-backed postings</span></div>
+  <div class="fc-stat"><span class="k">Tailored CVs</span><span class="v">${counts.cv}</span><span class="s">Ready .docx or markdown drafts</span></div>
+  <div class="fc-stat"><span class="k">Strong Fit</span><span class="v">${strongCount}</span><span class="s">${counts.analyzed} analyzed total</span></div>
+  <div class="fc-stat"><span class="k">Stretch / Gaps</span><span class="v">${gapCount}</span><span class="s">Flagged for closer review</span></div>
+ </div>
+ <div class="fc-filters" role="group" aria-label="Filter fit checks">
+  ${filters.map(([id,label,count])=>`<button type="button" class="fc-pill${FC_DRAFT_STATE.filter===id?' on':''}" data-fc-filter="${id}">${esc(label)}<span class="c">${count}</span></button>`).join('')}
+ </div>
+ ${filtered.length?`<div class="fc-split"><div class="fc-list" role="listbox" aria-label="Checked postings">${listHtml}</div>${detailHtml}</div>`:detailHtml}`;
+}
+function fitChecksDraftInit(){
+ if(!FC_DRAFT_WRAPPED_POSTINGS&&typeof gotPostings==='function'){
+  FC_DRAFT_WRAPPED_POSTINGS=true;
+  const origGotPostings=gotPostings;
+  gotPostings=function(ps){
+   const r=origGotPostings.apply(this,arguments);
+   if(S.view==='fit-checks')renderFitChecksDraftView();
+   return r;
+  };
+ }
+ let section=$('#v-fit-checks');
+ if(!section){
+  section=document.createElement('section');
+  section.id='v-fit-checks';
+  section.hidden=true;
+  section.setAttribute('aria-label','Fit checks');
+  const anchor=$('#v-to-review')||$('#main');
+  if(anchor&&anchor.parentNode)anchor.parentNode.insertBefore(section,anchor.nextSibling);
+  section.addEventListener('click',e=>{
+   const f=e.target.closest('[data-fc-filter]');
+   if(f){FC_DRAFT_STATE.filter=f.dataset.fcFilter||'all';renderFitChecksDraftView();return}
+   const s=e.target.closest('[data-fc-select]');
+   if(s){FC_DRAFT_STATE.selected=s.dataset.fcSelect||'';renderFitChecksDraftView();return}
+   const gl=e.target.closest('[data-fc-go-list]');
+   if(gl){S.view='list';render();return}
+   const ol=e.target.closest('[data-fc-open-list]');
+   if(ol){const id=ol.dataset.fcOpenList;S.view='list';render();if(id&&typeof openDrawer==='function')openDrawer(id);return}
+   const od=e.target.closest('[data-fc-open-doc]');
+   if(od){const pid=od.dataset.fcOpenDoc,p=(POSTINGS||[]).find(x=>x._id===pid);if(p){S.view='review';render();CUR=p;if(typeof openSent==='function')openSent()}return}
+   const rf=e.target.closest('[data-fc-run-fit]');
+   if(rf){const jid=rf.dataset.fcRunFit,j=(D&&D.jobs||[]).find(x=>x._id===jid);if(j)reviewFromJob(j);return}
+   const cp=e.target.closest('[data-fc-copy-md]');
+   if(cp){
+    const item=fitChecksDraftItems().find(x=>x.id===cp.dataset.fcCopyMd);
+    if(item&&item.cvMarkdown&&navigator.clipboard?.writeText){
+     navigator.clipboard.writeText(item.cvMarkdown).then(()=>{if(typeof toast==='function')toast('CV markdown copied.')}).catch(()=>{});
+    }
+   }
+  });
+ }
+ if(!$('#fit-checks-tab')){
+  const tab=document.createElement('button');
+  tab.id='fit-checks-tab';
+  tab.type='button';
+  tab.dataset.v='fit-checks';
+  tab.setAttribute('role','tab');
+  tab.setAttribute('aria-selected','false');
+  tab.innerHTML=fitChecksDraftStarSvg()+'<span class="l">Fit checks</span>';
+  tab.onclick=()=>{S.view='fit-checks';render()};
+  $('.seg').append(tab);
+ }
+ if(typeof enhanceSidebarNav==='function')enhanceSidebarNav();
+ if(typeof applySidebarOrder==='function')applySidebarOrder();
+ if(location.hash==='#fit-checks'){S.view='fit-checks'}
 }
