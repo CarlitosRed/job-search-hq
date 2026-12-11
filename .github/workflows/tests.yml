@@ -18,6 +18,9 @@ jobs:
       - run: python -I tools/hq-dashboard/test_s9_lead_policy.py
       - run: python -I tools/tracker/test_s9_judge.py
       - run: python -I tools/hq-dashboard/test_ai_tasks.py
+      - run: python -I tools/hq-dashboard/test_posting_check.py
+      - run: python -I tools/hq-dashboard/test_application_questions.py
+      - run: python -I tools/hq-dashboard/test_apply_faster.py
       - run: python -I tools/hq-dashboard/test_cv_onepage.py
       - run: python -I tools/hq-dashboard/test_pc_server.py
       - run: python -I tools/hq-dashboard/test_weekly_target.py
