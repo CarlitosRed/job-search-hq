@@ -20,7 +20,7 @@
 .doc-sec:first-of-type{margin-top:8px}
 .pc-dl{flex:none}
 .pc-acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
-.report{margin-top:14px;background:var(--soft);border-radius:var(--r,16px);padding:14px 16px;min-width:0;overflow-wrap:anywhere;scroll-margin-top:calc(var(--stick,0px) + 8px)}
+.report{margin-top:14px;background:var(--soft);border:1px solid var(--line);border-radius:var(--r,12px);padding:14px 16px;min-width:0;overflow-wrap:anywhere;scroll-margin-top:calc(var(--stick,0px) + 8px)}
 .report .doc-h h3{font-family:var(--font-display, system-ui);font-size:15px}
 .rep-body{font-size:13.5px;line-line:1.55;color:var(--ink)}
 .rep-body h3,.rep-body h4,.rep-body h5{margin:14px 0 4px;font-size:14px}
@@ -28,7 +28,7 @@
 .rep-body p{margin:0 0 8px}
 .rep-body ul{margin:0 0 8px;padding-left:18px}
 .rep-body ul.rep-rows{list-style:none;padding:0;display:grid;gap:6px}
-.rep-rows li{background:var(--card);border-radius:var(--r-sm,10px);padding:8px 10px;display:grid;gap:2px}
+.rep-rows li{background:var(--card);border:1px solid var(--line);border-radius:var(--r-sm,8px);padding:8px 10px;display:grid;gap:2px}
 @media (max-width:900px){.pc-acts{flex:1 1 100%}.pc-acts .btn{flex:1 1 0;justify-content:center}.cvl .pc-dl{margin-left:auto}}
 /* Allow fractional flex shrink */
 @media (max-width:560px){.seg button{flex:1 1 auto;padding:7px 2px;gap:4px}}
@@ -43,7 +43,7 @@
 .pc-search .rq-h h3{margin:0;font-family:var(--font-display, system-ui);font-size:15px;line-height:1.4;overflow-wrap:anywhere}
 .pc-search-message{font-size:13px;line-height:1.5;margin:10px 0}
 .pc-results{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:10px}
-.pc-results>li{border:1px solid var(--line);border-radius:var(--r,16px);padding:16px;min-width:0;background:var(--card);overflow-wrap:anywhere;box-shadow:var(--shadow)}
+.pc-results>li{border:1px solid var(--line);border-radius:var(--r,12px);padding:18px 20px;min-width:0;background:var(--card);overflow-wrap:anywhere;box-shadow:var(--shadow);transition:border-color .15s ease,box-shadow .15s ease}
 .pc-result-head{display:flex;align-items:flex-start;gap:10px;justify-content:space-between}
 .pc-result-head .t{min-width:0}
 .pc-result-head h4{font-family:var(--font-display, system-ui);font-size:15px;line-height:1.4;margin:0 0 4px;color:var(--ink)}
@@ -58,6 +58,9 @@
 /* Document origins in the job drawer */
 .pc-job-docs{flex:1 0 100%;order:10;min-width:0;overflow-wrap:anywhere;margin-top:4px}
 .pc-job-docs:empty{display:none}
+.pc-job-site-btns{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:4px 0 0}
+.d-actions-top .pc-job-site-btns{justify-content:flex-end}
+@media (max-width:900px){.d-actions-top .pc-job-site-btns{justify-content:flex-start}}
 .pc-job-file{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0}
 .pc-job-file>span{flex:1 1 220px;min-width:0}
 .pc-job-file .btn{white-space:normal;max-width:100%}
@@ -65,7 +68,8 @@
 #evidence-notes{overflow-wrap:anywhere}
 
 /* PC save notices. */
-#pc-saves{flex-wrap:wrap;align-items:center;margin:10px 16px;opacity:1;transition:opacity 180ms ease}
+#pc-saves{position:fixed;right:18px;bottom:calc(18px + env(safe-area-inset-bottom,0px));left:auto;z-index:65;max-width:min(440px,calc(100vw - 36px));margin:0;flex-wrap:wrap;align-items:center;border:1px solid var(--line);box-shadow:var(--shadow-lg);opacity:1;transition:opacity 180ms ease}
+@media (max-width:900px){#pc-saves{left:12px;right:12px;max-width:none;bottom:calc(14px + env(safe-area-inset-bottom,0px))}}
 #pc-saves>span{flex:1 1 240px;min-width:0;overflow-wrap:anywhere}
 #pc-saves .btn{color:inherit;border:1px solid currentColor;min-height:44px;white-space:normal}
 #pc-saves.pc-save-fade{opacity:0}
@@ -73,3 +77,28 @@
 
 .review-actions[hidden]{display:none}
 .review-posting h2{font-size:1.1rem}
+
+/* Floating Settings modal over blurred page backdrop */
+dialog#settingsDlg{width:min(640px,calc(100% - 24px));max-height:min(86vh,760px);border:1px solid var(--line);border-radius:var(--r,12px);padding:0;background:var(--canvas-bg,var(--card));color:var(--ink);box-shadow:var(--shadow-lg);overflow:hidden;overscroll-behavior:contain}
+dialog#settingsDlg[open]{display:flex;flex-direction:column}
+dialog#settingsDlg::backdrop{background:rgba(9,11,16,.52);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+:root:not([data-theme="light"]) dialog#settingsDlg::backdrop{background:rgba(4,6,11,.72)}
+.pc-settings-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:18px 22px 14px;border-bottom:1px solid var(--line);background:var(--canvas-bg,var(--card));flex:none}
+.pc-settings-head-t{min-width:0;display:flex;flex-direction:column;gap:4px}
+.pc-settings-head h2{margin:0;font-family:var(--font-display,system-ui);font-size:18px;font-weight:700;letter-spacing:-.02em;color:var(--ink)}
+.pc-settings-sub{margin:0;font-size:13px;color:var(--mute);line-height:1.4}
+.pc-settings-close{min-width:36px;min-height:36px;padding:0;display:inline-flex;align-items:center;justify-content:center;flex:none;border-radius:var(--r-sm,8px)}
+.pc-settings-body{flex:1 1 auto;min-height:0;overflow-y:auto;padding:18px 22px 22px;display:flex;flex-direction:column;gap:14px;overscroll-behavior:contain}
+.pc-settings-card{background:var(--card);border:1px solid var(--line);border-radius:var(--r,12px);padding:16px 18px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:12px}
+.pc-settings-card h3{margin:0;font-family:var(--font-display,system-ui);font-size:15px;font-weight:600;letter-spacing:-.015em;color:var(--ink)}
+dialog#settingsDlg form{padding:0;display:grid;gap:12px}
+.pc-s-note{margin:0;font-size:13px;color:var(--mute);line-height:1.45}
+.pc-s-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+@media (max-width:900px){
+ dialog#settingsDlg{width:calc(100% - 16px);max-height:calc(100dvh - 24px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px))}
+ .pc-settings-head{padding:16px 16px 12px}
+ .pc-settings-body{padding:14px 16px 18px}
+ .pc-s-row .btn{flex:1 1 auto;justify-content:center;min-height:44px}
+ .pc-settings-close{min-width:44px;min-height:44px}
+}
+@media (prefers-reduced-motion:reduce){dialog#settingsDlg::backdrop{backdrop-filter:none;-webkit-backdrop-filter:none}}

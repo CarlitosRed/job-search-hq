@@ -9,7 +9,7 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 .tool-foot small{margin-right:auto;color:var(--mute);font-size:12.5px}
 .mut{color:var(--mute);font-size:12.5px;margin:0}
 .rqs{display:grid;gap:10px}
-.rq{background:var(--soft);border-radius:var(--r,16px);padding:12px 14px;display:grid;gap:6px;min-width:0}
+.rq{background:var(--soft);border:1px solid var(--line);border-radius:var(--r-sm,8px);padding:12px 14px;display:grid;gap:6px;min-width:0}
 .rq-h{display:flex;gap:10px;align-items:flex-start;justify-content:space-between}
 .rq-h b{font-family:var(--font-display, system-ui);font-size:13.5px;min-width:0;overflow-wrap:anywhere}
 .rq p{margin:0;font-size:13px}
@@ -21,11 +21,11 @@ ul.plain{margin:0;padding-left:18px;font-size:13px;display:grid;gap:4px}
 .banner ul{margin:4px 0 0;padding-left:18px}
 .doc-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
 .sec .doc-h h3{font-family:var(--font-display, system-ui);margin:0 auto 0 0}
-pre.doc{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--soft);border-radius:var(--r,16px);padding:14px 16px;font-family:inherit;font-size:13px;line-height:1.55;max-height:460px;overflow:auto}
+pre.doc{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--soft);border:1px solid var(--line);border-radius:var(--r,12px);padding:14px 16px;font-family:inherit;font-size:13px;line-height:1.55;max-height:460px;overflow:auto}
 details.sec summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--ink2)}
 details.sec ul{margin-top:8px}
 .cvl{list-style:none;margin:0;padding:0;display:grid;gap:4px}
-.cvl li{display:flex;align-items:center;gap:11px;padding:8px;border-radius:var(--r-sm,10px)}
+.cvl li{display:flex;align-items:center;gap:11px;padding:8px 10px;border-radius:var(--r-sm,8px)}
 .cvl li:hover{background:var(--hover)}
 .cvl .t{flex:1;min-width:0}
 .cvl .t b{font-family:var(--font-display, system-ui);font-size:13.5px;font-weight:600;display:block;overflow-wrap:anywhere}
@@ -52,7 +52,7 @@ details.sec ul{margin-top:8px}
 .acts{display:flex;gap:8px;flex-wrap:wrap}
 .next .banner,.sec>.banner{margin-top:10px}
 .next .sent-step+.acts{margin-top:10px}
-.sent-step{display:grid;gap:8px;margin-top:10px;background:var(--soft);border-radius:var(--r,16px);padding:12px}
+.sent-step{display:grid;gap:8px;margin-top:10px;background:var(--soft);border:1px solid var(--line);border-radius:var(--r,12px);padding:12px 14px}
 .next>.sent-step:first-of-type{margin-top:0}
 .sent-chips{display:flex;gap:6px;flex-wrap:wrap}
 .sent-chips .btn{padding:5px 11px;font-size:13px}
@@ -118,19 +118,19 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
  #help{inset:8px 12px auto auto;max-height:calc(100vh - 16px);max-height:calc(100dvh - 16px);overflow:auto}
  main,.tool-in{padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
 }
-/* phone header: rows of brand, search, chips, then the tabs last, so the tabs alone can stay stuck (fitTop in tools.js) */
+/* phone header: brand + actions in row 1, full-width centered search in row 2, view tabs above floating canvas */
 @media (max-width:900px){
- .top{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;column-gap:8px;padding:8px max(16px,env(safe-area-inset-right,0px)) 6px max(16px,env(safe-area-inset-left,0px));top:calc(env(safe-area-inset-top,0px) - var(--hide,0px));background:var(--bg);-webkit-backdrop-filter:none;backdrop-filter:none}
+ .top{display:block;padding:0;top:calc(env(safe-area-inset-top,0px) - var(--hide,0px));background:var(--shell-bg);-webkit-backdrop-filter:none;backdrop-filter:none}
  .top.flat{position:static}
- .top-in,.actions{display:contents!important}
- .brand{grid-area:1/1;margin:0}.brand h1{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.brand small{max-width:none}
- .actions [popovertarget=help]{grid-area:1/3}#refresh{grid-area:1/4}
- .search{grid-area:2/1/3/3;margin-top:8px}#fbtn{grid-area:2/3;margin-top:8px}#addbtn{grid-area:2/4;margin-top:8px}
- .search[hidden]~.actions #addbtn{grid-area:1/2;margin:0}
- .activebar{grid-area:3/1/4/-1;position:relative;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding:0;margin-top:8px;max-width:none;width:100%}
+ .top-in{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px max(12px,env(safe-area-inset-right,0px)) 6px max(12px,env(safe-area-inset-left,0px));width:100%}
+ .brand{order:0;flex:1 1 0;min-width:0;margin:0}.brand h1{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.brand small{max-width:none}
+ .right{order:1;display:flex;flex:0 0 auto;align-items:center;width:auto}
+ .actions{display:flex;align-items:center;gap:2px}
+ .search{order:2;flex:1 0 100%;width:100%;max-width:100%;min-width:100%;margin:0;height:42px}
+ .activebar{position:relative;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding:10px 16px 0;margin:0;max-width:none;width:100%}
  .activebar::-webkit-scrollbar,.seg::-webkit-scrollbar{display:none}
  .activebar .fchip,.activebar .linkbtn{flex:none}.activebar .linkbtn{order:-1}
- .seg{grid-area:4/1/5/-1;margin-top:8px;width:auto}
+ .seg{margin:0;width:100%}
  html{scroll-padding-top:calc(var(--stick,0px) + 8px)}
  #result,#result .sec,#f-review{scroll-margin-top:0}
  .split,.split.noside{grid-template-columns:minmax(0,1fr)}
@@ -139,27 +139,27 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
  .list-h label{flex:1 1 130px;min-width:0}.list-h .sel-s{width:100%}
  .cvl li{flex-wrap:wrap}.cvl .t{flex:1 1 150px}
 }
-/* short screens (landscape, big Safari text): nothing sticks, and the header packs into two rows when it can */
+/* short screens (landscape, big Safari text): nothing sticks */
 @media (max-height:500px) and (max-width:900px),(max-height:500px) and (pointer:coarse){.top{position:static}}
 @media (max-height:500px) and (max-width:900px) and (min-width:561px){
- .top{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) auto auto auto auto}
- .search{grid-area:1/2;margin:0}#fbtn{grid-area:1/3;margin:0}#addbtn,.search[hidden]~.actions #addbtn{grid-area:1/4;margin:0}.actions [popovertarget=help]{grid-area:1/5}#refresh{grid-area:1/6}
+ .top-in{flex-wrap:nowrap}
+ .search{order:1;flex:1 1 220px;min-width:140px;height:38px}
+ .right{order:2}
  .actions .btn .l{display:none}
- .activebar{grid-area:2/1/3/-1}.seg{grid-area:3/1/4/-1}
 }
-@media (max-width:360px){.top{padding-left:10px;padding-right:10px}.seg button{padding:7px 5px}.logo{display:none}.panel{padding:14px}.btn{white-space:normal;max-width:100%}.panel-h{flex-wrap:wrap}.stepper{grid-template-columns:repeat(5,minmax(0,1fr))}.stepper button{overflow-wrap:anywhere}}
+@media (max-width:360px){.top{padding-left:10px;padding-right:10px}.seg button{padding:7px 5px}.logo{display:none}.panel{padding:14px}.btn{white-space:normal;max-width:100%}.panel-h{flex-wrap:wrap}}
 @media (max-width:170px){.top{column-gap:0;padding-left:4px;padding-right:4px}.brand{display:none}.search[hidden]~.actions #addbtn{grid-area:2/5;margin-top:8px}main,.tool-in{padding-left:6px;padding-right:6px}.panel{padding:8px}.tiles{grid-template-columns:minmax(0,1fr)}#drawer{--dp:4px}.detail{padding:10px 8px}.d-head{flex-wrap:wrap}.card{padding:8px}.card-top{flex-wrap:wrap}}
 @media (max-width:560px){.acts>.btn,.doc-f>.btn{flex:1 1 100%;justify-content:center}.tool-foot .btn{width:100%;justify-content:center}.ph-row #r-add{flex:1 1 100%;justify-content:center}.op{flex-wrap:wrap}.op .t{flex:1 1 60%}.op .btn{flex:1 1 100%;justify-content:center}}
 
 /* Bento Grid Architecture for Search & Full-Width Documents */
 .search-layout{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:20px;align-items:start;width:100%}
 .search-bento{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;width:100%}
-.bento-card{background:var(--card);border:1px solid var(--line);border-radius:var(--r,16px);padding:20px 22px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:14px;min-width:0;transition:border-color .15s ease,box-shadow .15s ease}
-.bento-card:hover{border-color:color-mix(in srgb,var(--ink) 25%,var(--line))}
+.bento-card{background:var(--card);border:1px solid var(--line);border-radius:var(--r,12px);padding:20px 22px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:14px;min-width:0;transition:border-color .15s ease,box-shadow .15s ease}
+.bento-card:hover{border-color:color-mix(in srgb,var(--ink) 22%,var(--line));box-shadow:var(--float-shadow)}
 .bento-card-hero,.bento-card-full,.bento-card-action{grid-column:1/-1}
 
 .bento-card-h{display:flex;align-items:flex-start;gap:12px}
-.bento-icon-badge{width:36px;height:36px;border-radius:10px;background:var(--soft);border:1px solid var(--line);color:var(--blue);display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.bento-icon-badge{width:36px;height:36px;border-radius:var(--r-sm,8px);background:var(--soft);border:1px solid var(--line);color:var(--blue);display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .bento-icon-badge svg{width:18px;height:18px;stroke-width:2}
 .guide-badge{color:var(--green)}
 .bento-card-title-group{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
@@ -207,8 +207,8 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 /* Documents Grid Layout */
 .docs-grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(360px,0.75fr);gap:20px;align-items:start;width:100%}
 .docs-main-col,.docs-side-col{display:flex;flex-direction:column;gap:20px;min-width:0}
-.docs-panel{background:var(--card);border:1px solid var(--line);border-radius:var(--r,16px);padding:22px 24px;box-shadow:var(--shadow)}
-#docs{background:var(--card);border:1px solid var(--line);border-radius:var(--r,16px);padding:22px 24px;box-shadow:var(--shadow)}
+.docs-panel{background:var(--card);border:1px solid var(--line);border-radius:var(--r,12px);padding:20px 22px;box-shadow:var(--shadow);transition:border-color .15s ease,box-shadow .15s ease}
+#docs{background:var(--card);border:1px solid var(--line);border-radius:var(--r,12px);padding:20px 22px;box-shadow:var(--shadow)}
 
 @media (max-width:1180px){.search-layout{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:1100px){.docs-grid{grid-template-columns:minmax(0,1fr)}}

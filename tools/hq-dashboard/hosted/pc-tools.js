@@ -134,11 +134,15 @@ function pcDocs(data){
  $('#reports').innerHTML=REPORTS.length?`<ul class="cvl">${REPORTS.map(r=>`<li><span class="t"><b>${esc(r.title)}</b><small>${esc(pcDate(r.updated))}</small></span><span class="pc-acts"><button class="btn" type="button" data-pc-read="${esc(r.id)}">Read</button><button class="btn ghost pc-dl" type="button" data-pc-report="${esc(r.id)}" data-fmt="md">${IC.dl}<span>.md</span></button><button class="btn ghost pc-dl" type="button" data-pc-report="${esc(r.id)}" data-fmt="docx">${IC.dl}<span>.docx</span></button></span></li>`).join('')}</ul>`:'<p class="mut">No reports yet.</p>';
  if(READY&&($('#drawer').classList.contains('on')||S.view==='list'))render()}
 gotCvs=function(files){pcDocs({cvs:files,letters:CLS,reports:REPORTS})};
+function pcJobSiteDocs(j){const docs=[...CVS,...CLS],newest=(a,b)=>String(b.created||b.updated).localeCompare(String(a.created||a.updated));
+ return docs.filter(d=>d.made_by==='site'&&d.job_id===j._id).sort(newest)}
+function pcJobDocFacts(j){const site=pcJobSiteDocs(j);
+ return site.map(d=>`<dt>${d.kind==='cl'?'Cover letter':'CV'}</dt><dd>${d.kind==='cl'?'Cover letter':'CV'} for this role, made by the site on ${esc(pcDate(d.created))}</dd>`).join('')}
 function pcJobDocs(j){const docs=[...CVS,...CLS],newest=(a,b)=>String(b.created||b.updated).localeCompare(String(a.created||a.updated));
- const site=docs.filter(d=>d.made_by==='site'&&d.job_id===j._id).sort(newest);
+ const site=pcJobSiteDocs(j);
  const outside=docs.filter(d=>d.made_by!=='site'&&alnum(d.company)&&alnum(j.Company).startsWith(alnum(d.company))).sort(newest);
  const button=(d,label,aria=label)=>`<button class="btn ghost" type="button" data-pc-file="${esc(d.id)}" data-kind="${esc(d.kind)}" aria-label="${esc(aria)}">${IC.dl}${esc(label)}</button>`;
- const files=(site.length||outside.length)?`<div class="pc-job-docs">${site.map(d=>`<div class="pc-job-file"><span>${d.kind==='cl'?'Cover letter':'CV'} for this role, made by the site on ${esc(pcDate(d.created))}</span>${button(d,d.kind==='cl'?'Download cover letter (.docx)':'Download CV (.docx)')}</div>`).join('')}${outside.length?`<section class="pc-older"><p>Older files for ${esc(j.Company)} (made outside the site)</p>${outside.map(d=>`<div class="pc-job-file"><span>${esc(d.title)} · ${esc(pcDate(d.created||d.updated))}</span>${button(d,'Download '+(d.kind==='cl'?'cover letter':'CV'),'Download '+d.title+' '+(d.kind==='cl'?'cover letter':'CV')+' (made outside the site)')}</div>`).join('')}</section>`:''}</div>`:'';
+ const files=(site.length||outside.length)?`<div class="pc-job-docs">${site.length?`<div class="pc-job-site-btns">${site.map(d=>button(d,d.kind==='cl'?'Download cover letter (.docx)':'Download CV (.docx)')).join('')}</div>`:''}${outside.length?`<section class="pc-older"><p>Older files for ${esc(j.Company)} (made outside the site)</p>${outside.map(d=>`<div class="pc-job-file"><span>${esc(d.title)} · ${esc(pcDate(d.created||d.updated))}</span>${button(d,'Download '+(d.kind==='cl'?'cover letter':'CV'),'Download '+d.title+' '+(d.kind==='cl'?'cover letter':'CV')+' (made outside the site)')}</div>`).join('')}</section>`:''}</div>`:'';
  return `${files}<button class="btn ghost" type="button" data-pc-letter="${esc(j._id)}">Write a cover letter</button>`}
 function pcWriteLetter(j){
  const done=POSTINGS.filter(p=>p.jobId===j._id).sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||'')))[0];
@@ -236,6 +240,8 @@ async function pcReviewInit(){
  tab.setAttribute('role','tab');
  tab.setAttribute('aria-controls','v-to-review');
  tab.setAttribute('aria-selected','false');
+ tab.title='To review';
+ tab.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>';
  const label=document.createElement('span');
  label.className='l';
  label.textContent='To review';
@@ -359,3 +365,189 @@ $('#to-review-bulk').addEventListener('click',event=>{
  if(!identities.length){$('#to-review-status').textContent='Check at least one job first.';return}
  pcReviewSave('answer',{choice,identities,reason:choice==='no'?$('#to-review-note').value.trim():''});
 });
+
+/* Floating Settings popup (/api/agent-settings) keeping current page in view behind a blurred backdrop. */
+let PC_SETTINGS_SAVED=null,PC_SETTINGS_MODEL_REQ=0,PC_SETTINGS_BUSY=false,PC_SETTINGS_AUTH_TAB=null,PC_SETTINGS_TRIGGER=null;
+function ensureSettingsDialog(){
+ let dlg=$('#settingsDlg');
+ if(dlg)return dlg;
+ dlg=document.createElement('dialog');
+ dlg.id='settingsDlg';
+ dlg.setAttribute('aria-labelledby','pc-settings-title');
+ dlg.innerHTML=`<div class="pc-settings-head">
+   <div class="pc-settings-head-t">
+    <h2 id="pc-settings-title">Search agent settings</h2>
+    <p id="pc-s-engine" class="pc-settings-sub">Loading settings…</p>
+   </div>
+   <button type="button" class="btn ghost icon pc-settings-close" id="pc-s-close" aria-label="Close settings">${IC.close}</button>
+  </div>
+  <div class="pc-settings-body">
+   <p id="pc-s-status" class="banner n" role="status" aria-live="polite" hidden></p>
+   <section class="pc-settings-card">
+    <h3>AI provider</h3>
+    <form id="pc-s-provider-form">
+     <label class="f" for="pc-s-provider">Provider for agent search and scheduled judging
+      <select class="inp" id="pc-s-provider"><option value="">Automatic</option><option value="codex">Codex</option><option value="claude">Claude</option></select>
+     </label>
+     <div class="pc-s-row"><button type="submit" class="btn" disabled>Save provider</button></div>
+    </form>
+   </section>
+   <section class="pc-settings-card pc-s-openai">
+    <h3>Payment method</h3>
+    <form id="pc-s-prefs">
+     <label class="f" for="pc-s-mode">Pay with
+      <select class="inp" id="pc-s-mode"><option value="api_key">API key</option><option value="plan">ChatGPT plan</option></select>
+     </label>
+     <label class="f" for="pc-s-model">Model
+      <select class="inp" id="pc-s-model"><option value="">Automatic</option></select>
+     </label>
+     <p id="pc-s-model-note" class="pc-s-note" hidden></p>
+     <div class="pc-s-row"><button type="submit" class="btn" disabled>Save payment method and model</button></div>
+    </form>
+   </section>
+   <section class="pc-settings-card pc-s-openai">
+    <h3>OpenAI API key</h3>
+    <p id="pc-s-key-state" class="pc-s-note"></p>
+    <form id="pc-s-api-key">
+     <label class="f" for="pc-s-key">OpenAI API key
+      <input class="inp" id="pc-s-key" type="password" autocomplete="off" spellcheck="false" maxlength="515" placeholder="sk-…" required>
+     </label>
+     <div class="pc-s-row">
+      <button type="submit" class="btn" disabled>Save or replace key</button>
+      <button type="button" class="btn ghost" id="pc-s-remove-key" disabled>Remove key</button>
+     </div>
+    </form>
+   </section>
+   <section class="pc-settings-card pc-s-openai">
+    <h3>ChatGPT plan</h3>
+    <p class="pc-s-note">Sign in with ChatGPT works only from the browser on the PC that runs Job Search HQ.</p>
+    <p id="pc-s-plan-state" class="pc-s-note"></p>
+    <div class="pc-s-row">
+     <button type="button" class="btn" id="pc-s-authorize" disabled>Sign in with ChatGPT</button>
+     <button type="button" class="btn ghost" id="pc-s-signout" disabled>Sign out of ChatGPT</button>
+    </div>
+   </section>
+  </div>`;
+ document.body.append(dlg);
+ $('#pc-s-close').onclick=()=>dlg.close();
+ dlg.addEventListener('click',e=>{if(e.target===dlg)dlg.close()});
+ dlg.addEventListener('close',()=>{
+  if(PC_SETTINGS_TRIGGER&&PC_SETTINGS_TRIGGER.isConnected)PC_SETTINGS_TRIGGER.focus({preventScroll:true});
+  PC_SETTINGS_TRIGGER=null;
+ });
+ $('#pc-s-mode').onchange=pcSettingsModels;
+ $('#pc-s-provider-form').onsubmit=e=>{e.preventDefault();pcSettingsUpdate('/provider',{provider:$('#pc-s-provider').value||null},'AI provider saved.')};
+ $('#pc-s-prefs').onsubmit=e=>{e.preventDefault();pcSettingsUpdate('/preferences',{mode:$('#pc-s-mode').value,model:$('#pc-s-model').value},'Payment method and model saved.')};
+ $('#pc-s-api-key').onsubmit=e=>{
+  e.preventDefault();
+  const key=$('#pc-s-key').value.trim();
+  $('#pc-s-key').value='';
+  pcSettingsUpdate('/key',{key},'API key saved.');
+ };
+ $('#pc-s-remove-key').onclick=()=>pcSettingsUpdate('/key',{key:''},'API key removed.');
+ $('#pc-s-signout').onclick=()=>pcSettingsUpdate('/sign-out',{},'Signed out of ChatGPT.');
+ $('#pc-s-authorize').onclick=async()=>{
+  if(PC_SETTINGS_BUSY)return;
+  PC_SETTINGS_AUTH_TAB=window.open('about:blank','_blank');
+  if(!PC_SETTINGS_AUTH_TAB){setSettingsStatus('Allow pop-ups for this page to sign in with ChatGPT.',true);return}
+  PC_SETTINGS_AUTH_TAB.opener=null;
+  PC_SETTINGS_BUSY=true;
+  try{
+   const data=await pcFetch('/api/agent-settings/authorize',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+   PC_SETTINGS_AUTH_TAB.location.replace(data.url);
+   setSettingsStatus('Finish sign-in in the new tab, then return here.');
+  }catch(error){
+   PC_SETTINGS_AUTH_TAB.close();PC_SETTINGS_AUTH_TAB=null;
+   setSettingsStatus(error.message,true);
+  }finally{PC_SETTINGS_BUSY=false}
+ };
+ window.addEventListener('focus',()=>{
+  if(PC_SETTINGS_AUTH_TAB&&!PC_SETTINGS_BUSY){
+   pcFetch('/api/agent-settings').then(view=>{
+    if(!view.signed_in)return;
+    pcSettingsRender(view);
+    PC_SETTINGS_AUTH_TAB=null;
+    setSettingsStatus('Connected to ChatGPT.');
+   }).catch(error=>setSettingsStatus(error.message,true));
+  }
+ });
+ return dlg;
+}
+function setSettingsStatus(msg,err=false){
+ const el=$('#pc-s-status');if(!el)return;
+ el.hidden=!msg;
+ el.className=err?'banner':'banner n';
+ el.textContent=msg||'';
+}
+async function pcSettingsModels(){
+ if(!PC_SETTINGS_SAVED)return;
+ const rev=++PC_SETTINGS_MODEL_REQ,mode=$('#pc-s-mode').value,select=$('#pc-s-model'),note=$('#pc-s-model-note');
+ select.replaceChildren(new Option('Automatic',''));
+ note.textContent='';note.hidden=true;
+ let listed;
+ if(mode==='api_key')listed=PC_SETTINGS_SAVED.priced_models;
+ else if(PC_SETTINGS_SAVED.signed_in){
+  note.textContent='Loading models…';note.hidden=false;
+  try{
+   const data=await pcFetch('/api/agent-settings/models');
+   if(rev!==PC_SETTINGS_MODEL_REQ)return;
+   listed=data.models;
+   const msg=data.note||(!listed.length?'Your plan has no listed models.':'');
+   note.textContent=msg;note.hidden=!msg;
+  }catch(error){if(rev===PC_SETTINGS_MODEL_REQ){note.textContent=error.message;note.hidden=false}}
+ }
+ if(!listed||rev!==PC_SETTINGS_MODEL_REQ)return;
+ for(const slug of listed)select.add(new Option(slug,slug));
+ if(mode===PC_SETTINGS_SAVED.mode&&listed.includes(PC_SETTINGS_SAVED.model))select.value=PC_SETTINGS_SAVED.model;
+}
+function pcSettingsRender(view){
+ PC_SETTINGS_SAVED=view;
+ let desc='The search agent is enabled.';
+ if(!view.enabled)desc='The search agent is off in the installation settings.';
+ else if(view.provider==='claude')desc='Claude Code model '+view.claude_model+'. Sign in to Claude Code on the PC that runs Job Search HQ.';
+ else if(view.mode==='plan'&&!view.signed_in)desc='The search agent is off until you sign in with ChatGPT.';
+ else if(view.mode==='api_key'&&!view.key_hint)desc='The search agent is off until you save an OpenAI API key.';
+ if(!view.provider)desc+=' Choose a provider or connect one account to use Automatic.';
+ $('#pc-s-engine').textContent=desc;
+ $('#pc-s-provider').disabled=false;
+ $('#pc-s-provider').value=view.explicit_provider||'';
+ $('#pc-s-provider-form [type=submit]').disabled=false;
+ $$('.pc-s-openai').forEach(section=>{section.hidden=view.provider==='claude'});
+ if(view.provider==='claude'){PC_SETTINGS_MODEL_REQ++;return}
+ $('#pc-s-key-state').textContent=view.key_hint?'Saved key '+view.key_hint:'No API key saved.';
+ $('#pc-s-plan-state').textContent=view.signed_in?'Connected to ChatGPT.':'Signed out of ChatGPT.';
+ $('#pc-s-mode').value=view.mode;
+ $('#pc-s-remove-key').disabled=!view.key_hint;
+ $('#pc-s-signout').disabled=!view.signed_in;
+ $('#pc-s-prefs [type=submit]').disabled=false;
+ $('#pc-s-api-key [type=submit]').disabled=false;
+ $('#pc-s-authorize').disabled=false;
+ $$('#settingsDlg select,#settingsDlg input').forEach(el=>{el.disabled=false});
+ pcSettingsModels();
+}
+async function pcSettingsUpdate(action,payload,msg){
+ if(PC_SETTINGS_BUSY)return;
+ PC_SETTINGS_BUSY=true;
+ try{
+  const view=await pcFetch('/api/agent-settings'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  pcSettingsRender(view);
+  setSettingsStatus(msg);
+ }catch(error){setSettingsStatus(error.message,true)}
+ finally{PC_SETTINGS_BUSY=false}
+}
+async function openPcSettings(trigger){
+ PC_SETTINGS_TRIGGER=trigger||document.activeElement;
+ const dlg=ensureSettingsDialog();
+ setSettingsStatus('');
+ $('#pc-s-engine').textContent='Loading settings…';
+ $$('#settingsDlg button[type=submit],#pc-s-remove-key,#pc-s-signout,#pc-s-authorize,#settingsDlg select,#settingsDlg input').forEach(el=>{el.disabled=true});
+ if(!dlg.open)dlg.showModal();
+ $('#pc-s-close')?.focus({preventScroll:true});
+ try{
+  const view=await pcFetch('/api/agent-settings');
+  pcSettingsRender(view);
+ }catch(error){
+  $('#pc-s-engine').textContent='Configure your AI provider, payment method, and ChatGPT account.';
+  setSettingsStatus(error.message,true);
+ }
+}
