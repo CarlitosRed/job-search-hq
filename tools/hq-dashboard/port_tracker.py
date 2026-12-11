@@ -80,7 +80,7 @@ def main():
     h = sub(h, 'const key=j=>j._sheet+"|"+j._row;', "const key=j=>j._id;")
     h = sub(h, 'S.q="";S.view="overview";S.group="none";',
             'S.q="";S.view="overview";S.group="none";\n'
-            '{const v=location.hash.slice(1);if(["overview","list","board","contacts","search","review"].includes(v))S.view=v}')
+            '{const v=location.hash.slice(1);if(["overview","list","board","contacts","search","review","to-review","fit-checks"].includes(v))S.view=v}')
     h = sub(h, "const p={sheet:j._sheet,row:j._row,status:s,expect:{Company:j.Company,Role:j.Role}};", "const p={id:j._id,sheet:j._sheet,status:s};")
     h = sub(h, 'post("/api/update",{sheet:j._sheet,row:j._row,note:txt,expect:{Company:j.Company,Role:j.Role}})', 'post("/api/update",{id:j._id,sheet:j._sheet,note:txt})')
     h = sub(h, "if(ok){j.Notes=txt;j._noteSaved=true;", "if(ok){j.Notes=txt;j._noteSaved=true;NOTED.add(j._id);{const c=byKey(j._id);if(c){c.Notes=txt;c._noteSaved=true}}")

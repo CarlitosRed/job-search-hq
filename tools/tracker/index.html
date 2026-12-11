@@ -2284,8 +2284,16 @@ $(".brand")?.addEventListener("click",()=>{const b=$(".seg button[data-v='overvi
    return;
   }
   if(!["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key))return;
-  e.preventDefault();const bs=$$(".seg button");const i=bs.findIndex(b=>b.dataset.v===S.view);
-  const n=bs[(i+(e.key==="ArrowRight"||e.key==="ArrowDown"?1:bs.length-1))%bs.length];
+  const bs=$$(".seg button").filter(b=>{
+   if(b.hidden||b.matches(":disabled"))return false;
+   const style=getComputedStyle(b);
+   return style.display!=="none"&&style.visibility==="visible";
+  });
+  if(!bs.length)return;
+  e.preventDefault();
+  const i=bs.findIndex(b=>b.dataset.v===S.view);
+  const next=e.key==="ArrowRight"||e.key==="ArrowDown";
+  const n=bs[next?(i+1)%bs.length:(i<=0?bs.length-1:i-1)];
   S.view=n.dataset.v;render();n.focus();
  });
  addEventListener("resize",syncSidebarDrag);

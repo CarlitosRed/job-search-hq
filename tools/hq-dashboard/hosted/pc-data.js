@@ -108,14 +108,6 @@ async function reloadOnce(silent){
 function syncLabel(){ $('#sync').textContent=`${D.jobs.length} jobs · spreadsheet connected`; }
 async function boot(){
  $('#requests').textContent='Search automation is awaiting setup. Your existing daily scan stays in place.';
- /* Load documents before jobs draw; older servers still provide the CV list. */
- try{pcDocs(await pcFetch('/api/docs').catch(()=>pcFetch('/api/cvs').then(d=>({cvs:d.files}))))}
- catch(e){toast(e.message,true)}
- await reloadJobs(true);
- await pcWrites();
- await pcHealth();
- // Reloading can interrupt pcInit's initial career-state fetch after the jobs are visible.
- try{await pcInit()}catch(e){toast('Could not initialize career tools. '+e.message,true)}
  const b=document.createElement('button');b.className='btn ghost nav-link pc-signout';b.type='button';b.title='Sign out';
  b.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg><span class="l">Sign out</span>';
  b.onclick=async()=>{const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),3000);try{await pcFetch('/api/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',signal:controller.signal})}catch{}finally{clearTimeout(timer);location.assign('/login')}};
@@ -124,6 +116,19 @@ async function boot(){
  settings.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span class="l">Settings</span><svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>';
  settings.onclick=()=>{if(typeof openPcSettings==='function')openPcSettings(settings);else location.assign('/settings')};
  $('#sync').parentNode.append(settings,b);
+ // Finish adding and ordering sidebar buttons before the first job render.
+ const reviewTab=pcReviewInit();
+ fitChecksDraftInit();
+ enhanceSidebarNav();
+ applySidebarOrder();
+ void pcReviewCheck(reviewTab);
+ /* Load documents before jobs draw; older servers still provide the CV list. */
+ try{pcDocs(await pcFetch('/api/docs').catch(()=>pcFetch('/api/cvs').then(d=>({cvs:d.files}))))}
+ catch(e){toast(e.message,true)}
+ await reloadJobs(true);
+ await pcWrites();
+ await pcHealth();
+ try{await pcInit()}catch(e){toast('Could not initialize career tools. '+e.message,true)}
  setInterval(async()=>{if(busy||document.hidden)return;await pcWrites();await pcHealth();if(busy)return;try{if(PC_RELOAD_OWED){if(!PC_RELOADING)await reloadJobs(true);return}const d=await pcFetch('/api/version');if(!busy&&(d.version!==D.version||d.fitVersion!==D.fitVersion))await reloadJobs(true)}catch{}},5000);
 }
 async function waitForChoiceSave(id){
