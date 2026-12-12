@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Run Job Search HQ on Windows with fictional data and learn how the tracker, draft review and local server work.">
+  <title>Guide · Job Search HQ</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <nav class="wrap site-nav" aria-label="Main navigation">
+      <a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true">&gt;_</span>Job Search HQ</a>
+      <div class="nav-links">
+        <a href="#docs">Docs</a>
+        <a href="#changelog">Changelog</a>
+        <a href="#security">Security</a>
+        <a class="button primary" href="#setup">Run it yourself</a>
+      </div>
+    </nav>
+  </header>
+
+  <main class="guide wrap" id="main" tabindex="-1">
+    <h1>Job Search HQ guide</h1>
+
+    <section id="setup" aria-labelledby="setup-title" tabindex="-1">
+      <h2 id="setup-title">Run it yourself</h2>
+      <p>Try the full Windows app with fictional data on your own PC. You’ll need Windows 11, Python 3.12 with the <code>py</code> launcher and a modern browser. The demo needs no AI sign-in.</p>
+
+      <h3>1. Get a fresh copy</h3>
+      <p><a href="https://github.com/search?q=job-search-hq+in%3Aname&amp;type=repositories">Search GitHub for job-search-hq</a>. Look for the repository whose README describes it as “A self-hosted job-search desk with evidence-checked AI drafts. You approve every line.”</p>
+      <p>On that repository, choose <strong>Code</strong>, then <strong>Download ZIP</strong>. Extract the ZIP to a new folder and open PowerShell in the extracted folder that contains <code>requirements.txt</code>.</p>
+
+      <h3>2. Install dependencies</h3>
+      <p>Run the commands below in the same PowerShell window, and stop if a command fails.</p>
+      <pre><code>py -3.12 -m venv .venv
+$demoPython = '.\.venv\Scripts\python.exe'
+&amp; $demoPython -m pip install --require-hashes -r requirements.txt</code></pre>
+
+      <h3>3. Prepare fictional records</h3>
+      <p>The bundled workbook contains fictional jobs and a fictional contact. The command block stops if the checkout already has a data folder.</p>
+      <pre><code>if (Test-Path work) { throw 'Use a fresh demo checkout.' }
+New-Item -ItemType Directory work
+Copy-Item examples/applications-tracker.xlsx work/applications-tracker.xlsx
+Copy-Item examples/report-example-shortlist.md work/report-example-shortlist.md
+&amp; $demoPython -I tools/tracker/migrate_to_sqlite.py --workbook work/applications-tracker.xlsx --dry-run</code></pre>
+      <p>After checking the first dry run, apply the database migration and preview the stage migration.</p>
+      <pre><code>&amp; $demoPython -I tools/tracker/migrate_to_sqlite.py --workbook work/applications-tracker.xlsx --apply
+&amp; $demoPython -I tools/tracker/migrate_stages.py --workbook work/applications-tracker.xlsx --dry-run</code></pre>
+      <p>After the second preview succeeds, apply the stage migration and build the page.</p>
+      <pre><code>&amp; $demoPython -I tools/tracker/migrate_stages.py --workbook work/applications-tracker.xlsx --apply
+&amp; $demoPython -I tools/hq-dashboard/port_tracker.py --backend pc</code></pre>
+
+      <h3>4. Start the local server</h3>
+      <p>Use a separate demo state folder so an existing installation keeps its own sign-in. At the prompt, choose a demo password of at least 16 characters. Then start the demo on port 8771.</p>
+      <pre><code>$env:JOB_SEARCH_HQ_DATA = (Get-Location).Path
+$demoState = Join-Path $env:TEMP ('JobSearchHQ-demo-' + [guid]::NewGuid())
+&amp; $demoPython -I tools/hq-dashboard/server.py --state $demoState --set-password
+&amp; $demoPython -I tools/hq-dashboard/server.py --state $demoState --port 8771 --origin http://127.0.0.1:8771</code></pre>
+      <p>Once the server is listening, open <code>http://127.0.0.1:8771</code> in your browser and sign in. Explore Overview, Board, List, Contacts and Documents using the examples, then press <kbd>Ctrl</kbd>+<kbd>C</kbd> in PowerShell to stop. Live Search and AI drafting make external requests, so leave them off for this demo.</p>
+      <p>For other installation options, see <code>SETUP.md</code> in your source copy.</p>
+    </section>
+
+    <section id="docs" aria-labelledby="docs-title" tabindex="-1">
+      <h2 id="docs-title">What you can do</h2>
+      <dl>
+        <dt>Follow your pipeline</dt>
+        <dd>Overview shows stage counts. Use List to find roles and Board to see what needs attention or move a role to its next stage.</dd>
+        <dt>Review search results</dt>
+        <dd>Search collects recent postings into To review. Take a look at the fit score and reasons, then choose which roles to keep in the tracker.</dd>
+        <dt>Draft from your evidence</dt>
+        <dd>Drafting is optional. With your AI sign-in configured, request a CV or cover letter that cites your evidence. The app checks that cited evidence exists. Check each claim yourself before using the draft.</dd>
+        <dt>Keep your records locally</dt>
+        <dd>The tracker and saved files live on your PC. A migrated tracker uses SQLite and keeps an Excel copy. Keep backups of your tracker and documents.</dd>
+      </dl>
+      <p>The source copy includes <code>docs/FEATURES.md</code>, <code>docs/SEARCH.md</code> and <code>docs/ARCHITECTURE.md</code> for more detail.</p>
+    </section>
+
+    <section id="changelog" aria-labelledby="changelog-title" tabindex="-1">
+      <h2 id="changelog-title">Release highlights</h2>
+      <h3>1.1.0 <time datetime="2026-12-10">December 10, 2026</time></h3>
+      <p>Search added sources and a review queue. Fit scores gained clearer reasons and actions, Documents gained more draft types, and Overview gained a weekly applications target.</p>
+      <h3>1.0.0 <time datetime="2026-11-06">November 6, 2026</time></h3>
+      <p>The first public release included a local Board, AI drafts with evidence citations, one-page CV tools and document downloads.</p>
+      <p>See <code>CHANGELOG.md</code> in your source copy for the full release history.</p>
+    </section>
+
+    <section id="security" aria-labelledby="security-title" tabindex="-1">
+      <h2 id="security-title">Security and privacy</h2>
+      <p>The app listens on the PC’s loopback address and requires a password. Optional phone access uses an HTTPS tunnel you configure. Keep your data and sign-in state out of Git.</p>
+      <p>When you use an AI feature, the provider receives the eligible posting data and evidence needed for the task. You decide which drafts to use and send applications yourself.</p>
+      <p>For a vulnerability, use private reporting on the project repository. Include steps with fictional data and the version or commit. See <code>SECURITY.md</code> in your source copy for the policy.</p>
+    </section>
+  </main>
+
+  <footer class="wrap site-footer">
+    <strong>Job Search HQ</strong>
+    <nav aria-label="Footer navigation">
+      <a href="index.html">Home</a>
+      <a href="license.txt">MIT</a>
+    </nav>
+  </footer>
+</body>
+</html>

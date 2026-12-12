@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Job Search HQ is a self-hosted job-search desk for leads, scores and AI drafts backed by your own evidence.">
+  <title>Job Search HQ</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body id="top">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <nav class="wrap site-nav" aria-label="Main navigation">
+      <a class="brand" href="#top"><span class="brand-mark" aria-hidden="true">&gt;_</span>Job Search HQ</a>
+      <div class="nav-links">
+        <a href="guide.html#docs">Docs</a>
+        <a href="guide.html#changelog">Changelog</a>
+        <a href="guide.html#security">Security</a>
+        <a class="button primary" href="guide.html#setup">Run it yourself</a>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <section class="hero wrap" aria-labelledby="hero-title">
+      <h1 id="hero-title"><span>Your job search,</span> with proof behind every claim.</h1>
+      <p class="intro">A self-hosted desk for leads, scores and AI drafts. Drafts cite evidence you provide. You check the claims before sending anything.</p>
+      <div class="actions">
+        <a class="button primary" href="guide.html#setup">Run it yourself</a>
+        <a class="button secondary" href="guide.html#docs">Read the docs</a>
+      </div>
+      <p class="trust">Open source · MIT · Windows PC · Python 3.12</p>
+    </section>
+
+    <ul class="proof wrap" role="list" aria-label="Key features">
+      <li><h2>Evidence-checked drafts</h2><p>Drafts use claims you can back up with your own evidence files.</p></li>
+      <li><h2>Runs on your PC</h2><p>Your tracker and saved documents live on the Windows PC where you run it.</p></li>
+      <li><h2>You decide what goes out</h2><p>Every draft waits for your review. You submit each application yourself.</p></li>
+    </ul>
+
+    <div class="screens wrap">
+      <section class="overview" aria-labelledby="overview-title">
+        <h2 id="overview-title">See your search at a glance</h2>
+        <figure class="screen" aria-labelledby="overview-caption">
+          <img src="assets/overview.png" width="1158" height="393" alt="Overview tiles show counts by stage for a fictional job search.">
+          <figcaption class="overview-notes">
+            <div class="caption-line">
+              <span id="overview-caption">Overview · Fictional job records</span>
+              <a href="assets/overview.png">View full-size overview</a>
+            </div>
+            <aside class="terminal" aria-label="Example local server startup">
+              <div class="terminal-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+              <code><span aria-hidden="true">PS&gt; </span>python -I tools/hq-dashboard/server.py</code>
+              <samp>HQ listening only on 127.0.0.1:8770</samp>
+            </aside>
+          </figcaption>
+        </figure>
+      </section>
+
+      <section class="board" aria-labelledby="board-title">
+        <h2 id="board-title">Track every stage</h2>
+        <figure class="screen">
+          <img src="assets/board.png" width="1158" height="453" alt="The Board shows fictional roles in Tracked, Review and Apply, with the next step for each role.">
+          <figcaption class="caption-line"><span>Board · First three stages of the application pipeline</span> <a href="assets/board.png">View full-size board</a></figcaption>
+        </figure>
+      </section>
+    </div>
+
+    <section class="story" aria-labelledby="story-title">
+      <div class="wrap">
+        <h2 id="story-title">How Job Search HQ started</h2>
+        <p>I started Job Search HQ to manage my own job search and put agentic engineering into practice. I set the goals, direct the AI agents that build and review changes, and decide what ships.</p>
+        <ol class="flow" role="list" aria-label="How a change ships">
+          <li><strong>Owner</strong>Sets the goal and rules</li>
+          <li><strong>Builder agent</strong>Implements the change</li>
+          <li><strong>Reviewer agent</strong>Checks the change against the rules</li>
+          <li><strong>Owner</strong>Reviews and merges</li>
+        </ol>
+        <ul class="chips" role="list" aria-label="Project practices">
+          <li>Offline tests with fictional data</li>
+          <li>A second agent reviews changes</li>
+          <li>The owner decides what merges</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="closing" aria-labelledby="closing-title">
+      <div class="wrap">
+        <h2 id="closing-title">Run your job search on your PC</h2>
+        <div class="actions">
+          <a class="button primary" href="guide.html#setup">Run it yourself</a>
+          <a class="button secondary" href="guide.html#docs">Read the docs</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap site-footer">
+    <strong>Job Search HQ</strong>
+    <nav aria-label="Footer navigation">
+      <a href="license.txt">MIT</a>
+      <a href="guide.html#docs">Docs</a>
+      <a href="guide.html#changelog">Changelog</a>
+      <a href="guide.html#security">Security</a>
+    </nav>
+  </footer>
+</body>
+</html>
