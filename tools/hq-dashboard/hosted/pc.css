@@ -109,7 +109,7 @@ dialog#settingsDlg form{padding:0;display:grid;gap:12px}
 .fc-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;background:var(--card);border:1px solid var(--line);border-radius:var(--r,12px);padding:16px 18px;box-shadow:var(--shadow)}
 .fc-head-t{min-width:0;display:flex;flex-direction:column;gap:4px}
 .fc-title-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.fc-head h2{margin:0;font-family:var(--font-display,system-ui);font-size:19px;font-weight:700;letter-spacing:-.02em;color:var(--ink)}
+.fc-head h1{margin:0;font-family:var(--font-display,system-ui);font-size:19px;font-weight:700;letter-spacing:-.02em;color:var(--ink)}
 .fc-sub{margin:0;font-size:13px;color:var(--mute);line-height:1.45;max-width:72ch}
 .fc-draft-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;letter-spacing:.01em;background:var(--blue-bg);color:var(--blue-ink);border:1px solid color-mix(in srgb,var(--blue) 28%,transparent)}
 .fc-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}

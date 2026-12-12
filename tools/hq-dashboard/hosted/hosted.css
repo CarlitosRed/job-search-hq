@@ -111,7 +111,7 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
  #toast.err{background:#b42323;color:#fff}#toast #tx{opacity:1}
  /* Add lead: the dialog scrolls inside and its footer stays on screen, above the keyboard */
  dialog{max-height:calc(100vh - 16px);max-height:calc(var(--vvh,100dvh) - 16px - env(safe-area-inset-top,0px));margin:calc(8px + env(safe-area-inset-top,0px) + var(--vvt,0px)) auto auto;scroll-padding-bottom:80px}
- dialog:focus{outline:none}
+ dialog:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
  dialog form{padding:16px 16px 0}
  dialog .foot{position:sticky;bottom:0;z-index:2;margin:0 -16px;padding:10px 16px calc(10px + env(safe-area-inset-bottom,0px));background:var(--card);border-top:1px solid var(--line)}
  dialog .foot .btn{flex:1;justify-content:center}
@@ -123,7 +123,7 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
  .top{display:block;padding:0;top:calc(env(safe-area-inset-top,0px) - var(--hide,0px));background:var(--shell-bg);-webkit-backdrop-filter:none;backdrop-filter:none}
  .top.flat{position:static}
  .top-in{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px max(12px,env(safe-area-inset-right,0px)) 6px max(12px,env(safe-area-inset-left,0px));width:100%}
- .brand{order:0;flex:1 1 0;min-width:0;margin:0}.brand h1{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.brand small{max-width:none}
+ .brand{order:0;flex:1 1 0;min-width:0;margin:0}.brand-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.brand small{max-width:none}
  .right{order:1;display:flex;flex:0 0 auto;align-items:center;width:auto}
  .actions{display:flex;align-items:center;gap:2px}
  .search{order:2;flex:1 0 100%;width:100%;max-width:100%;min-width:100%;margin:0;height:42px}
@@ -177,12 +177,12 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 
 .s-quick-chips{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px}
 .s-chips-label{font-size:11.5px;color:var(--mute);font-weight:500;margin-right:2px}
-.s-chip{background:var(--soft);color:var(--ink2);border:1px solid var(--line);border-radius:999px;padding:4px 10px;font-size:12px;font-family:inherit;cursor:pointer;transition:all .15s ease;user-select:none;line-height:1.3}
+.s-chip{background:var(--soft);color:var(--ink2);border:1px solid var(--line);border-radius:999px;padding:4px 10px;font-size:12px;font-family:inherit;cursor:pointer;transition:background .15s ease,color .15s ease,border-color .15s ease,transform .15s ease;user-select:none;line-height:1.3}
 .s-chip:hover{background:color-mix(in srgb,var(--blue) 12%,var(--soft));border-color:var(--blue);color:var(--blue-ink);transform:translateY(-1px)}
 .s-chip:active{transform:translateY(0)}
 
 .s-level-pills{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;width:100%}
-.s-lvl-btn{background:var(--soft);color:var(--ink2);border:1px solid var(--line);border-radius:var(--r-sm,10px);padding:9px 8px;font-size:13px;font-weight:500;font-family:inherit;cursor:pointer;text-align:center;transition:all .15s ease}
+.s-lvl-btn{background:var(--soft);color:var(--ink2);border:1px solid var(--line);border-radius:var(--r-sm,10px);padding:9px 8px;font-size:13px;font-weight:500;font-family:inherit;cursor:pointer;text-align:center;transition:background .15s ease,color .15s ease,border-color .15s ease,box-shadow .15s ease}
 .s-lvl-btn:hover{background:var(--hover);color:var(--ink)}
 .s-lvl-btn.active{background:var(--blue);color:#ffffff!important;border-color:var(--blue);font-weight:600;box-shadow:0 2px 8px color-mix(in srgb,var(--blue) 40%,transparent)}
 .s-lvl-select{display:none}
@@ -210,9 +210,15 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 .docs-panel{background:var(--card);border:1px solid var(--line);border-radius:var(--r,12px);padding:20px 22px;box-shadow:var(--shadow);transition:border-color .15s ease,box-shadow .15s ease}
 #docs{background:var(--card);border:1px solid var(--line);border-radius:var(--r,12px);padding:20px 22px;box-shadow:var(--shadow)}
 
+@media (prefers-reduced-motion:reduce){
+ .spin{animation:none}
+ .s-chip,.s-lvl-btn,.bento-card,.docs-panel{transition:none}
+}
+
 @media (max-width:1180px){.search-layout{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:1100px){.docs-grid{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:720px){
+  #v-search .ov-header{flex-direction:column;align-items:stretch;gap:8px}
   .search-bento{grid-template-columns:minmax(0,1fr)}
   .s-level-pills{grid-template-columns:repeat(2,1fr)}
   .tool-in{padding:14px 16px 50px}

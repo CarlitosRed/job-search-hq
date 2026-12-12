@@ -2111,6 +2111,198 @@ class IntegrationSQLite(Integration):
         store_spec.loader.exec_module(store)
         self.assertTrue(store.migrate(self.book, apply=True)['ok'])
 
+    def chq101_page(self, width, **options):
+        from playwright.sync_api import expect, sync_playwright
+
+        self.serve_tls()
+        app_data = self.app.data
+
+        def demo_data():
+            data = app_data()
+            job = data['jobs'][0]
+            data['jobs'] = [
+                job,
+                {**job, '_id': 'chq101-sample', '_row': 3, 'Company': 'Sample Company', 'My status': 'Apply'},
+                {**job, '_id': 'chq101-demo', '_row': 4, 'Company': 'Demo Company', 'My status': 'Applied'},
+            ]
+            return data
+
+        self.enterContext(mock.patch.object(self.app, 'data', side_effect=demo_data))
+        playwright = self.enterContext(sync_playwright())
+        browser = playwright.webkit.launch()
+        self.addCleanup(browser.close)
+        context = browser.new_context(viewport={'width': width, 'height': 900}, ignore_https_errors=True,
+                                      **options)
+        page = context.new_page()
+        self.browser_login(page)
+        expect(page.locator('#sync')).to_contain_text('3 jobs')
+        return page
+
+    def test_chq101_tile_captions_fit(self):
+        page = self.chq101_page(1024)
+        captions = page.locator('.ov-tiles .tile-note')
+        self.assertGreater(captions.count(), 0)
+        self.assertEqual(captions.evaluate_all("""nodes => nodes.filter(node =>
+            node.scrollWidth > node.clientWidth || !node.title
+        ).map(node => node.textContent)"""), [])
+        self.assertEqual(page.locator('.tile').evaluate_all("""tiles => tiles.filter(tile =>
+            tile.scrollWidth > tile.clientWidth
+        ).map(tile => tile.dataset.tile)"""), [])
+
+    def test_chq101_sankey_text_size_after_svg_scaling(self):
+        from playwright.sync_api import expect
+
+        page = self.chq101_page(1024, reduced_motion='reduce')
+        chart = page.get_by_role('img', name=re.compile(r'^Job search flow:'))
+        links = chart.locator('.lnk-wrap')
+        self.assertGreater(links.count(), 0)
+        self.assertEqual(links.evaluate_all('nodes => nodes.filter(node => node.tabIndex >= 0).map(node => node.outerHTML)'), [])
+        for width in (1024, 375):
+            with self.subTest(width=width):
+                page.set_viewport_size({'width': width, 'height': 900})
+                if width == 375:
+                    expect(page.locator('#sk')).to_have_class('compact')
+                sizes = page.locator('#sk text, #sk .p').evaluate_all("""labels => labels.map(label =>
+                    parseFloat(getComputedStyle(label).fontSize) * label.getScreenCTM().a
+                )""")
+                self.assertTrue(sizes)
+                self.assertGreaterEqual(min(sizes), 12)
+
+    def test_chq101_overview_type_and_contrast(self):
+        from playwright.sync_api import expect
+
+        page = self.chq101_page(1440, color_scheme='dark')
+        trends = page.locator('.tile-trend').filter(has_text=re.compile(r'^(0\.0|33\.3)%$'))
+        expect(trends.filter(has_text='0.0%').first).to_be_visible()
+        expect(trends.filter(has_text='33.3%').first).to_be_visible()
+        badges = page.locator('.ov-pill-badge')
+        expect(page.locator('.ov-pill-badge.g')).to_be_visible()
+        expect(page.locator('.ov-pill-badge.r')).to_be_visible()
+        for theme, background in (('dark', 'rgb(21, 24, 31)'), ('light', 'rgb(255, 255, 255)')):
+            page.locator('html').evaluate('(root, theme) => root.dataset.theme = theme', theme)
+            expect(page.locator('.tile').first).to_have_css('background-color', background)
+            for elements in (trends, badges):
+                results = elements.evaluate_all(r"""nodes => {
+                    const luminance = rgb => {
+                        const channels = rgb.match(/[0-9]+/g).slice(0, 3).map(n => n / 255);
+                        return channels.reduce((sum, n, i) => sum + [0.2126, 0.7152, 0.0722][i] *
+                            (n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4), 0);
+                    };
+                    return nodes.map(node => {
+                        const style = getComputedStyle(node);
+                        const card = node.closest('.tile') || node;
+                        const a = luminance(style.color), b = luminance(getComputedStyle(card).backgroundColor);
+                        return [node.closest('.tile')?.dataset.tile || node.className,
+                            (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)];
+                    });
+                }""")
+                for label, contrast in results:
+                    with self.subTest(theme=theme, label=label):
+                        self.assertGreaterEqual(contrast, 4.5)
+        for selector in ('.tile-lbl', '.tile-note', '.tile-trend', '#sk text', '.ov-pill-badge'):
+            with self.subTest(selector=selector):
+                sizes = page.locator(selector).evaluate_all('nodes => nodes.map(n => parseFloat(getComputedStyle(n).fontSize))')
+                self.assertTrue(sizes)
+                self.assertGreaterEqual(min(sizes), 12)
+
+    def test_chq101_one_heading_per_tab(self):
+        from playwright.sync_api import expect
+
+        page = self.chq101_page(1440)
+        expect(page.locator('.brand h1')).to_have_count(0)
+        for tab in page.locator('.seg [role="tab"]:visible:enabled').all():
+            with self.subTest(tab=tab.get_attribute('data-v')):
+                tab.click()
+                expect(page.locator('h1:visible')).to_have_count(1)
+
+    def test_chq101_board_move_and_desktop_header_targets(self):
+        page = self.chq101_page(1440)
+        with self.subTest(controls='desktop header and navigation'):
+            buttons = page.locator('.top button:visible, .seg button:visible, #sidebarToggle')
+            heights = buttons.evaluate_all('nodes => nodes.map(n => n.getBoundingClientRect().height)')
+            self.assertGreaterEqual(min(heights), 36)
+        for width in (1440, 375):
+            with self.subTest(width=width):
+                page.set_viewport_size({'width': width, 'height': 900})
+                page.click('.seg [data-v="board"]')
+                moves = page.locator('.bcard-move-btn')
+                self.assertEqual(moves.count(), 3)
+                job_keys = moves.evaluate_all('nodes => nodes.map(n => n.dataset.k)')
+                self.assertTrue(all(job_keys))
+                self.assertEqual(len(set(job_keys)), 3)
+                self.assertGreaterEqual(min(moves.evaluate_all('nodes => nodes.map(n => n.getBoundingClientRect().height)')), 32)
+
+    def test_chq101_phone_search_title_stacks(self):
+        page = self.chq101_page(375)
+        page.click('.seg [data-v="search"]')
+        self.assertTrue(page.locator('#v-search .ov-header').evaluate("""header => {
+            const title = header.querySelector('h1').getBoundingClientRect();
+            const subtitle = header.querySelector('.ov-subtitle').getBoundingClientRect();
+            return Math.abs(title.width - header.getBoundingClientRect().width) < 1
+                && subtitle.top >= title.bottom;
+        }"""))
+
+    def test_chq101_named_transitions_and_reduced_motion(self):
+        from playwright.sync_api import expect
+
+        tracker = (HERE.parent / 'tracker' / 'index.html').read_text(encoding='utf-8')
+        hosted = (HERE / 'hosted' / 'hosted.css').read_text(encoding='utf-8')
+        with self.subTest(rule='named transition properties'):
+            self.assertEqual(re.findall(r'transition\s*:\s*all\b', tracker + hosted), [])
+        page = self.chq101_page(1440)
+        hosted_views = (HERE / 'hosted' / 'views.html').read_text(encoding='utf-8')
+        # The PC build replaces the hosted Search form. Mount it under the built page's CSS.
+        page.locator('#f-search').evaluate("""(form, views) => {
+            const hosted = new DOMParser().parseFromString(views, 'text/html');
+            form.replaceWith(hosted.querySelector('#f-search'));
+        }""", hosted_views)
+        card_properties = 'border-color, box-shadow'
+        for view, controls in (
+            ('search', {
+                '.s-chip': 'background, color, border-color, transform',
+                '.s-lvl-btn': 'background, color, border-color, box-shadow',
+                '.bento-card': card_properties,
+            }),
+            ('review', {'.docs-panel': card_properties}),
+        ):
+            page.locator(f'.seg [data-v="{view}"]').click()
+            for motion in ('no-preference', 'reduce'):
+                page.emulate_media(reduced_motion=motion)
+                for selector, normal_properties in controls.items():
+                    with self.subTest(motion=motion, selector=selector):
+                        control = page.locator(selector).first
+                        expect(control).to_be_visible()
+                        expected_properties = 'none' if motion == 'reduce' else normal_properties
+                        expect(control).to_have_css('transition-property', expected_properties)
+
+    def test_chq101_keyboard_focus_in_search_and_add_dialog(self):
+        from playwright.sync_api import expect
+
+        page = self.chq101_page(375, reduced_motion='reduce')
+        page.locator('.brand').focus()
+        page.keyboard.press('Tab')
+        expect(page.locator('#q')).to_be_focused()
+        expect(page.locator('#appSearch')).not_to_have_css('box-shadow', 'none')
+        page.locator('#addbtn').focus()
+        page.keyboard.press('Enter')
+        dialog = page.locator('#addDlg')
+        expect(dialog).to_be_focused()
+        with self.subTest(control='dialog'):
+            expect(dialog).to_have_css('outline-style', 'solid')
+        focus_color = dialog.evaluate('node => getComputedStyle(node).outlineColor')
+        sheet = dialog.locator('#addSheet')
+        resting_border = sheet.evaluate('node => getComputedStyle(node).borderTopColor')
+        page.keyboard.press('Tab')
+        expect(sheet).to_be_focused()
+        expect(sheet).not_to_have_css('border-top-color', resting_border)
+        # WebKit uses a native select and suppresses its shadow. The blue border is visible.
+        expect(sheet).to_have_css('border-top-color', focus_color)
+        page.keyboard.press('Tab')
+        page.keyboard.press('Tab')
+        company = dialog.locator('[name="Company"]')
+        expect(company).to_be_focused()
+        expect(company).to_have_css('box-shadow', re.compile(r'\b0px 0px 0px 3px\b'))
+
     def test_store_is_sqlite(self):
         self.login()
         self.assertEqual(self.data()['store'], 'sqlite')
