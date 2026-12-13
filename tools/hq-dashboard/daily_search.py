@@ -483,9 +483,13 @@ def workday_key(company):
     return json.dumps([company.get(field) for field in ('host', 'board', 'site', 'label')])
 
 
-def workday_scope_key(company, worldwide):
+def workday_scope_key(company, *, worldwide=False, facets=None):
     key = workday_key(company)
-    return key + '|worldwide' if worldwide else key
+    if worldwide:
+        return key + '|worldwide'
+    if facets:
+        return key + '|country:' + json.dumps(facets, sort_keys=True)
+    return key
 
 
 def workday_progress(backlog, profile_id):
@@ -617,7 +621,24 @@ def run(profile, fetch, backlog, today, mark_landed=False, wait=2, *, search_fet
                     known_workday_links.setdefault(job['company'], {})[job['link']] = job, expired
     updates, detail_updates, facet_updates = [], [], []
     policy = {**profiles.WORKDAY_DEFAULTS, **profile['search']}
-    workday.sort(key=lambda i: progress.get(workday_key(companies[i]), ('', 0, 0))[0])
+
+    def workday_state(company, worldwide=False):
+        scope, facets = (country_key, None) if worldwide else saved_facets.get(
+            workday_key(company), (country_key, None))
+        if scope != country_key:
+            return '', 0, False, {}, None
+        facets = boards.workday_saved_facets(countries, facets)
+        key = workday_scope_key(company, worldwide=worldwide, facets=facets)
+        prior_day, _, prior_next = progress.get(key, ('', 0, 0))
+        _, resume, failed_details = detail_progress.get(key, (False, False, {}))
+        return prior_day, prior_next, resume, failed_details, facets
+
+    def workday_last_attempt(index):
+        company = companies[index]
+        incomplete_day, _, _ = progress.get(workday_key(company) + '|country', ('', 0, 0))
+        return max(workday_state(company)[0], incomplete_day)
+
+    workday.sort(key=workday_last_attempt)
     board_reads = [None] * len(companies)
     shadow_boards = {i: [] for i in range(len(companies))}
 
@@ -632,13 +653,7 @@ def run(profile, fetch, backlog, today, mark_landed=False, wait=2, *, search_fet
         def tasks(indices, worldwide=False):
             for index in indices:
                 company = companies[index]
-                key = workday_scope_key(company, worldwide)
-                scope, facets = saved_facets.get(key, (country_key, None))
-                prior_day, _, prior_next = progress.get(key, ('', 0, 0))
-                _, resume, failed_details = detail_progress.get(key, (False, False, {}))
-                if scope != country_key:
-                    prior_day, prior_next = '', 0
-                    facets = None
+                prior_day, prior_next, resume, failed_details, facets = workday_state(company, worldwide)
                 start = prior_next if prior_day <= day else 0
                 detail_first = prior_day <= day and resume
                 known = known_workday_links.get(company['label'], {})
@@ -744,12 +759,17 @@ def run(profile, fetch, backlog, today, mark_landed=False, wait=2, *, search_fet
             if shadow:
                 shadow_boards[index].extend(found)
             if is_workday and rows.attempted:
-                key = workday_scope_key(company, worldwide)
-                updates.append((profile['id'], key, day, rows.start_offset, rows.next_offset))
-                detail_updates.append((profile['id'], key, day, rows.started_with_details, rows.detail_first,
-                                       json.dumps(rows.failed_details)))
-                if not worldwide and (rows.saved_facets or key in saved_facets):
-                    facet_updates.append((profile['id'], key, country_key, json.dumps(rows.saved_facets), day))
+                board_key = workday_key(company)
+                if rows.country_scoped and not rows.saved_facets:
+                    # Keep the scheduling date, but rediscover an incomplete country filter next run.
+                    updates.append((profile['id'], board_key + '|country', day, 0, 0))
+                else:
+                    key = workday_scope_key(company, worldwide=worldwide, facets=rows.saved_facets)
+                    updates.append((profile['id'], key, day, rows.start_offset, rows.next_offset))
+                    detail_updates.append((profile['id'], key, day, rows.started_with_details, rows.detail_first,
+                                           json.dumps(rows.failed_details)))
+                if not worldwide and (rows.saved_facets or board_key in saved_facets):
+                    facet_updates.append((profile['id'], board_key, country_key, json.dumps(rows.saved_facets), day))
         except Exception as error:
             problem = boards.board_failure(error)
             reading.update(read='failed', http_status=problem.status, reason=boards.read_reason(

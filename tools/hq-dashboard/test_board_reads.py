@@ -712,6 +712,64 @@ class WorkdayReads(Base):
         self.run_search(fx.TODAY + timedelta(days=3))
         self.assertEqual(self.requests[0][1], {})
 
+    def test_saved_country_facets_resume_after_rate_limited_page(self):
+        path = '/wday/cxs/bigex/Careers/jobs'
+        self.facets[path] = [self.facet('locationCountry', ('Exampleland', 'home-id'))]
+        self.filtered[path] = [dict(row, title='Example Clerk') for row in self.listings]
+        self.profile['search']['workday_board_budget_seconds'] = 30
+        self.failures[20] = [(429, {'Retry-After': '60'})]
+
+        first = self.run_search()['boards'][0]
+        self.assertEqual((first['read'], first['http_status'], first['rows']), ('partial', 429, 20))
+
+        self.requests.clear()
+        second = self.run_search(fx.TODAY + timedelta(days=1))['boards'][0]
+        applied = {'locationCountry': ['home-id']}
+        self.assertEqual([offset for _, scope, offset, _ in self.requests if scope == applied], [20, 40])
+        self.assertEqual((second['read'], second['rows']), ('complete', 21))
+
+        self.requests.clear()
+        self.run_search(fx.TODAY + timedelta(days=2))
+        self.assertEqual(self.requests[0][:3], (path, applied, 0))
+
+    def test_expired_country_facets_restart_at_zero_after_resume(self):
+        path = '/wday/cxs/bigex/Careers/jobs'
+        self.facets[path] = [self.facet('locationCountry', ('Exampleland', 'old-id'))]
+        self.filtered[path] = [dict(row, title='Example Clerk') for row in self.listings]
+        self.profile['search']['workday_board_budget_seconds'] = 30
+        self.failures[20] = [(429, {'Retry-After': '60'})]
+        partial = self.run_search()['boards'][0]
+        self.assertEqual((partial['read'], partial['http_status'], partial['rows']), ('partial', 429, 20))
+
+        self.requests.clear()
+        self.facets[path] = [self.facet('locationCountry', ('Exampleland', 'new-id'))]
+        self.failures[20] = [(400, {})]
+        result = self.run_search(fx.TODAY + timedelta(days=1))['boards'][0]
+        self.assertEqual([request[:3] for request in self.requests[:3]], [
+            (path, {'locationCountry': ['old-id']}, 20),
+            (path, {}, 0),
+            (path, {'locationCountry': ['new-id']}, 0),
+        ])
+        self.assertEqual((result['read'], result['rows']), ('complete', 41))
+
+    def test_changing_authorized_countries_does_not_resume_the_old_country_filter(self):
+        path = '/wday/cxs/bigex/Careers/jobs'
+        self.facets[path] = [self.facet('locationCountry', ('Exampleland', 'home-id'),
+                                       ('Otherland', 'other-id'))]
+        self.filtered[path] = [dict(row, title='Example Clerk') for row in self.listings]
+        self.profile['search']['workday_board_budget_seconds'] = 30
+        self.failures[20] = [(429, {'Retry-After': '60'})]
+        first = self.run_search()['boards'][0]
+        self.assertEqual((first['read'], first['http_status'], first['rows']), ('partial', 429, 20))
+
+        self.requests.clear()
+        self.profile['work_rules']['authorized_countries'].append('Otherland')
+        self.run_search(fx.TODAY + timedelta(days=1))
+        self.assertEqual([request[:3] for request in self.requests[:2]], [
+            (path, {}, 0),
+            (path, {'locationCountry': ['home-id', 'other-id']}, 0),
+        ])
+
     def test_partial_saved_country_filter_discovers_newly_listed_home_country(self):
         _, second = self.country_boards()
         self.profile['search']['companies'] = [self.profile['search']['companies'][1]]
@@ -874,7 +932,10 @@ class WorkdayReads(Base):
         self.profile['search']['companies'] = [self.company]
         self.run_search()
         with closing(sqlite3.connect(self.backlog)) as db, db:
-            db.execute('UPDATE workday_progress SET next_offset=20')
+            board_key = ds.workday_key(self.company)
+            for key in (board_key, board_key + '|worldwide'):
+                db.execute('INSERT OR REPLACE INTO workday_progress VALUES (?,?,?,?,?)',
+                           (self.profile['id'], key, fx.TODAY.isoformat(), 0, 20))
         self.requests.clear()
         read = self.run_search(fx.TODAY + timedelta(days=1))['boards'][0]
         self.assertEqual(self.requests[0][:3], (first, {'Location_Country': ['home-id', 'other-id']}, 0))
