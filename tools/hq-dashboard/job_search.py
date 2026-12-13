@@ -399,15 +399,18 @@ def board_rows(source, fetch=fetch_json, detail_match=None, today=None, home_fir
             return result.value
 
 
+def workday_saved_facets(countries, saved_facets):
+    if (countries and saved_facets and saved_facets.get('countries') == sorted(countries)
+            and saved_facets.get('filter')):
+        return saved_facets
+    return None
+
+
 def workday_rows(source, url, fetch, detail_match, today, home_first,
                  start_offset, page_pause, board_budget, run_deadline, known_links,
                  detail_first, failed_details, countries, saved_facets, queue, review, search_titles, prefs=None):
     # Legacy entries only contain IDs. Discover again unless the cache proves coverage.
-    if not (countries and saved_facets and saved_facets.get('countries') == sorted(countries)
-            and saved_facets.get('filter')):
-        saved_facets = None
-    if saved_facets:
-        start_offset, detail_first = 0, False
+    saved_facets = workday_saved_facets(countries, saved_facets)
     rows, offset, total = BoardRows(), start_offset, None
     known_links = known_links or {}
     today = today or date.today()
