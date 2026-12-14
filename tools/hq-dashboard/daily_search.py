@@ -650,10 +650,16 @@ def run(profile, fetch, backlog, today, mark_landed=False, wait=2, *, search_fet
         queue = boards.WorkdayQueue(time.monotonic() + policy['workday_run_budget_seconds'],
                                    request_cap=prefs.transport('workday')[1])
 
-        def tasks(indices, worldwide=False):
+        def tasks(indices, worldwide=False, city_filters=None):
             for index in indices:
                 company = companies[index]
-                prior_day, prior_next, resume, failed_details, facets = workday_state(company, worldwide)
+                if city_filters is not None:
+                    facets = city_filters[index]
+                    key = workday_scope_key(company, facets=facets) + '|city'
+                    prior_day, _, prior_next = progress.get(key, ('', 0, 0))
+                    _, resume, failed_details = detail_progress.get(key, (False, False, {}))
+                else:
+                    prior_day, prior_next, resume, failed_details, facets = workday_state(company, worldwide)
                 start = prior_next if prior_day <= day else 0
                 detail_first = prior_day <= day and resume
                 known = known_workday_links.get(company['label'], {})
@@ -669,24 +675,34 @@ def run(profile, fetch, backlog, today, mark_landed=False, wait=2, *, search_fet
                                             for link, (job, expired) in known.items()},
                                detail_first=detail_first, failed_details=failed_details,
                                countries=None if worldwide else countries, saved_facets=facets, queue=queue,
-                               review=shadow, search_titles=workday_titles, prefs=prefs)
+                               review=shadow, search_titles=workday_titles, prefs=prefs,
+                               allow_facet_rediscovery=city_filters is None)
 
                 def read(deadline, company=company, detail_match=detail_match, options=options):
                     return boards.board_rows(company, fetch, detail_match, today, run_deadline=deadline, **options)
 
                 yield index, company['host'], read
 
-        reached, scoped = 0, set()
+        reached, scoped, city_filters = 0, set(), {}
         for index, rows in queue.read(tasks(workday)):
             if isinstance(rows, boards.BoardRows) and rows.attempted:
                 reached += 1
                 if rows.country_scoped and rows.read == 'complete':
                     scoped.add(index)
+                if rows.city_facets:
+                    city_filters[index] = rows.city_facets
             yield index, rows, False
         if reached == len(workday):
             for index, rows in queue.read(tasks([i for i in workday if i in scoped], worldwide=True)):
                 if isinstance(rows, boards.BoardRows) and rows.attempted:
                     yield index, rows, True
+        # City-only facets never narrow the existing primary read. Give the optional
+        # follow-up its own short time budget, retaining host cooldowns/request caps.
+        if city_filters:
+            queue.run_deadline = min(queue.run_deadline, time.monotonic() + 60)
+            for index, rows in queue.read(tasks(city_filters, city_filters=city_filters)):
+                if isinstance(rows, Exception) or isinstance(rows, boards.BoardRows) and rows.country_scoped:
+                    yield index, rows, 'city'
 
     for index, rows, worldwide in attempts():
         company = companies[index]
@@ -696,7 +712,7 @@ def run(profile, fetch, backlog, today, mark_landed=False, wait=2, *, search_fet
         reading = dict(provider=company['provider'], board=company['label'], read='failed',
                        reason='', rows=0, seen=[])
         if worldwide:
-            board_reads[index]['worldwide'] = reading
+            board_reads[index]['city' if worldwide == 'city' else 'worldwide'] = reading
         else:
             board_reads[index] = reading
         try:
@@ -757,14 +773,22 @@ def run(profile, fetch, backlog, today, mark_landed=False, wait=2, *, search_fet
                             reading.get('page', 1), None, reading['rows']))
             fetched.extend(found)
             if shadow:
+                if worldwide == 'city':
+                    existing_links = {job['link'] for job in shadow_boards[index] if job.get('link')}
+                    found = [job for job in found if not job.get('link') or job['link'] not in existing_links]
                 shadow_boards[index].extend(found)
             if is_workday and rows.attempted:
                 board_key = workday_key(company)
-                if rows.country_scoped and not rows.saved_facets:
+                if worldwide == 'city' and not rows.saved_facets:
+                    # An invalid optional filter must not update the primary cursor.
+                    pass
+                elif rows.country_scoped and not rows.saved_facets:
                     # Keep the scheduling date, but rediscover an incomplete country filter next run.
                     updates.append((profile['id'], board_key + '|country', day, 0, 0))
                 else:
-                    key = workday_scope_key(company, worldwide=worldwide, facets=rows.saved_facets)
+                    key = (workday_scope_key(company, facets=rows.saved_facets) + '|city'
+                           if worldwide == 'city' else
+                           workday_scope_key(company, worldwide=worldwide, facets=rows.saved_facets))
                     updates.append((profile['id'], key, day, rows.start_offset, rows.next_offset))
                     detail_updates.append((profile['id'], key, day, rows.started_with_details, rows.detail_first,
                                            json.dumps(rows.failed_details)))
@@ -844,8 +868,17 @@ def run(profile, fetch, backlog, today, mark_landed=False, wait=2, *, search_fet
         for source in sources:
             jobs, runs, reading = feeds[source]
             results.append((source, '', list(jobs.values()), reading['rows'], reading['reason']))
+        def review_reason(row):
+            if not row:
+                return 'This board could not be read.'
+            city = row.get('city')
+            if city:
+                city_reason = city.get('reason', '')
+                return (f"City follow-up: {city['read']}, {city['rows']} rows. " +
+                        (city_reason + ' ' if city_reason else '') + row.get('reason', '')).strip()
+            return row.get('reason', '')
         results.extend((company['provider'], company['board'], shadow_boards[i], (board_reads[i] or {}).get('rows', 0),
-                        (board_reads[i] or {}).get('reason', 'This board could not be read.'))
+                        review_reason(board_reads[i]))
                        for i, company in enumerate(companies))
         return results
     extras = [name for name in sources if name not in (workable.SOURCE, *discovery.LABELS)]

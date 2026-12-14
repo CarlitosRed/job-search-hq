@@ -250,14 +250,14 @@ def workday_date(value, today, languages=()):
     return posted.isoformat() if posted else ''
 
 
-def country_facet(facets, countries, aliases=None):
+def country_facet(facets, countries, aliases=None, *, city_labels=False):
     """Return the advertised country filter and the profile countries it covers."""
     def groups(value, nested=False):
         if isinstance(value, dict):
             name, choices = value.get('facetParameter'), value.get('values')
             if isinstance(name, str) and isinstance(choices, list):
                 country = 'country' in name.casefold()
-                if country or nested and 'location' in name.casefold():
+                if country or (nested or city_labels) and 'location' in name.casefold():
                     yield name, choices, country
             for child in value.values():
                 yield from groups(child, nested or isinstance(name, str))
@@ -282,6 +282,10 @@ def country_facet(facets, countries, aliases=None):
             if isinstance(token, str) and token and isinstance(label, str):
                 label = label.strip().casefold()
                 matching = {label} if label in countries else expected.get(places.country(label, aliases), set())
+                if city_labels and not country and ',' in label:
+                    matching = set(matching)
+                    code = places.country(label.rsplit(',', 1)[1].strip(), aliases)
+                    matching.update(expected.get(code, set()))
                 if matching:
                     ids[token] = None
                     covered.update(matching)
@@ -369,7 +373,7 @@ class WorkdayQueue:
 def board_rows(source, fetch=fetch_json, detail_match=None, today=None, home_first=None, *,
                start_offset=0, page_pause=None, board_budget=None, run_deadline=None, known_links=None,
                detail_first=False, failed_details=None, countries=None, saved_facets=None, queue=None,
-               review=False, search_titles=(), prefs=None):
+               review=False, search_titles=(), prefs=None, allow_facet_rediscovery=True):
     """Shared board adapters; detail_match gates the bounded Workday detail reads."""
     url = source_url(source)
     provider = source['provider']
@@ -389,7 +393,8 @@ def board_rows(source, fetch=fetch_json, detail_match=None, today=None, home_fir
             board_budget = defaults['workday_board_budget_seconds']
     reader = workday_rows(source, url, fetch, detail_match, today, home_first,
                           start_offset, page_pause, board_budget, run_deadline, known_links,
-                          detail_first, failed_details, countries, saved_facets, queue, review, search_titles, prefs)
+                          detail_first, failed_details, countries, saved_facets, queue, review, search_titles, prefs,
+                          allow_facet_rediscovery)
     if queue is not None:
         return reader
     with _WORKDAY_SLOT:
@@ -408,7 +413,8 @@ def workday_saved_facets(countries, saved_facets):
 
 def workday_rows(source, url, fetch, detail_match, today, home_first,
                  start_offset, page_pause, board_budget, run_deadline, known_links,
-                 detail_first, failed_details, countries, saved_facets, queue, review, search_titles, prefs=None):
+                 detail_first, failed_details, countries, saved_facets, queue, review, search_titles, prefs=None,
+                 allow_facet_rediscovery=True):
     # Legacy entries only contain IDs. Discover again unless the cache proves coverage.
     saved_facets = workday_saved_facets(countries, saved_facets)
     rows, offset, total = BoardRows(), start_offset, None
@@ -429,6 +435,7 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
     rows.skipped_details = 0
     rows.country_scoped = bool(saved_facets)
     rows.saved_facets = saved_facets
+    rows.city_facets = None
     rows.start_offset = start_offset
     rows.started_with_details = detail_first
     rows.failed_details = {link: day for link, day in (failed_details or {}).items() if day >= cutoff}
@@ -644,7 +651,7 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
                 if error.status != 400 or not applied:
                     raise
                 rows.saved_facets = None
-                if not saved_facets or not countries:
+                if not saved_facets or not countries or not allow_facet_rediscovery:
                     raise
                 rediscovery_error = error
                 saved_facets = None
@@ -662,6 +669,11 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
             if discover_country:
                 discover_country = False
                 selected, covered = country_facet(data.get('facets'), countries, prefs.work_rules['location_aliases'])
+                if selected is None:
+                    city_filter, city_covered = country_facet(data.get('facets'), countries,
+                                                               prefs.work_rules['location_aliases'], city_labels=True)
+                    if city_filter and city_covered == countries.keys():
+                        rows.city_facets = {'filter': city_filter, 'countries': sorted(city_covered)}
                 if not selected and rediscovery_error and rows.rows_read:
                     raise rediscovery_error
                 rows.country_scoped = selected is not None
