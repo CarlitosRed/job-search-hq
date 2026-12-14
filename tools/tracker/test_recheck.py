@@ -645,6 +645,19 @@ class LinkStatus(unittest.TestCase):
 
 
 class WorkdayCoverage(Base):
+    def test_city_sighting_is_positive_without_claiming_full_coverage(self):
+        link = self.storage.postings_for(self.ids['Partner Lead'])[0]['link']
+        primary = dict(board([], read_state='partial', company='Big Example', provider='workday',
+                             reason='Primary listing timed out.'), full_read=False)
+        city = dict(board([['R100', link, 'Partner Lead', 'Remote']], company='Big Example',
+                          provider='workday'), full_read=False)
+        result = self.run_check(DAY1, [dict(primary, city=city)])
+        self.assertEqual((result['seen'], result['missed'], self.state('Partner Lead')), (1, 0, 'open'))
+        saved = self.storage.db.execute("SELECT read, reason FROM board_reads WHERE board='Big Example' ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertEqual(saved['read'], 'partial')
+        self.assertIn('City follow-up: complete, 1 rows.', saved['reason'])
+        self.assertIn('Primary listing timed out.', saved['reason'])
+
     def test_home_place_identifies_a_repost_with_a_worldwide_summary(self):
         old_link = self.storage.postings_for(self.ids['Partner Lead'])[0]['link']
         new_link = 'https://example.org/new'

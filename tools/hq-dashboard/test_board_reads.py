@@ -989,6 +989,143 @@ class WorkdayReads(Base):
         self.assertEqual((read['read'], read['rows'], read['full_read']), ('complete', 1, True))
         self.assertEqual(len(self.requests), 1)
 
+    def test_city_facet_follows_broad_read_without_narrowing_primary(self):
+        first, _ = self.country_boards()
+        self.profile['search']['companies'] = [self.company]
+        self.profile['work_rules']['authorized_countries'] = ['France']
+        self.profile['work_rules']['home_country'] = 'France'
+        self.facets[first] = [{'facetParameter': 'locationMainGroup', 'values': [
+            self.facet('locations', ('Paris, France', 'home-city'),
+                       ('Berlin, Germany', 'other-city'),
+                       ('City, New France', 'wrong-city'), ('Remote', 'remote'))]}]
+        self.filtered[first] = self.listings
+        result = self.run_search()
+        self.assertEqual([r[:3] for r in self.requests],
+                         [(first, {}, 0), (first, {'locations': ['home-city']}, 0)])
+        self.assertTrue(result['boards'][0]['full_read'])
+        self.assertEqual(result['boards'][0]['city']['read'], 'complete')
+
+    def test_top_level_city_facet_is_only_used_after_primary_broad_read(self):
+        first, _ = self.country_boards()
+        self.profile['search']['companies'] = [self.company]
+        self.profile['work_rules']['authorized_countries'] = ['France']
+        self.profile['work_rules']['home_country'] = 'France'
+        self.facets[first] = [self.facet('locations', ('Paris, France', 'home-city'))]
+        self.filtered[first] = self.listings
+        result = self.run_search()
+        self.assertEqual([r[:3] for r in self.requests],
+                         [(first, {}, 0), (first, {'locations': ['home-city']}, 0)])
+        self.assertTrue(result['boards'][0]['full_read'])
+
+    def test_city_facet_never_interferes_with_primary_rate_limit(self):
+        first, _ = self.country_boards()
+        self.profile['search']['companies'] = [self.company]
+        self.profile['work_rules']['authorized_countries'] = ['France']
+        self.profile['work_rules']['home_country'] = 'France'
+        self.facets[first] = [{'facetParameter': 'locationMainGroup', 'values': [
+            self.facet('locations', ('Paris, France', 'home-city'))]}]
+        self.failures[first] = [(429, {})] * 4
+        result = self.run_search()
+        self.assertEqual(result['boards'][0]['read'], 'partial')
+        self.assertTrue(all(not request[1] for request in self.requests))
+
+    def test_invalid_city_filter_keeps_primary_and_does_not_rediscover(self):
+        first, _ = self.country_boards()
+        self.profile['search']['companies'] = [self.company]
+        self.profile['work_rules']['authorized_countries'] = ['France']
+        self.profile['work_rules']['home_country'] = 'France'
+        self.facets[first] = [self.facet('locations', ('Paris, France', 'bad-city'))]
+        original = ds.boards.fetch_json
+        city_calls = []
+
+        def fetch(method, url, body=None):
+            if body and body.get('appliedFacets') == {'locations': ['bad-city']}:
+                city_calls.append(body['offset'])
+                raise HTTPError(url, 400, 'fixture', {}, None)
+            return original(method, url, body) if body is not None else original(method, url)
+
+        result = ds.run(self.profile, fetch, self.backlog, fx.TODAY)
+        primary = result['boards'][0]
+        self.assertEqual((primary['read'], primary['full_read']), ('complete', True))
+        self.assertEqual((primary['city']['read'], primary['city']['http_status']), ('failed', 400))
+        self.assertEqual(city_calls, [0])
+        self.assertEqual([request[:3] for request in self.requests], [(first, {}, 0)])
+        progress = ds.workday_progress(self.backlog, self.profile['id'])
+        self.assertNotIn(ds.workday_key(self.company) + '|country', progress)
+        self.assertFalse(any(key.endswith('|city') for key in progress))
+        batches = ds.run(self.profile, fetch, self.backlog, fx.TODAY, review_queries={})
+        reason = next(batch[4] for batch in batches if batch[0] == 'workday')
+        self.assertIn('City follow-up: failed', reason)
+        self.assertIn('400', reason)
+
+    def test_city_pass_respects_total_workday_time_budget(self):
+        first, _ = self.country_boards()
+        self.profile['search']['companies'] = [self.company]
+        self.profile['work_rules']['authorized_countries'] = ['France']
+        self.profile['work_rules']['home_country'] = 'France'
+        self.profile['search'].update(workday_run_budget_seconds=2, workday_page_pause_seconds=1.5)
+        self.facets[first] = [self.facet('locations', ('Paris, France', 'home-city'))]
+        self.listings = [dict(fx.WorkdayHomeFirst.listing(n, 'France'), title='Example Clerk') for n in range(41)]
+        self.filtered[first] = self.listings
+        self.request_time[20] = 0.5
+        self.run_search()
+        self.assertTrue(all(not request[1] for request in self.requests))
+        self.assertLessEqual(self.elapsed, 2)
+
+    def test_city_read_resumes_without_changing_the_broad_cursor(self):
+        first, _ = self.country_boards()
+        self.profile['search']['companies'] = [self.company]
+        self.profile['work_rules']['authorized_countries'] = ['France']
+        self.profile['work_rules']['home_country'] = 'France'
+        self.facets[first] = [{'facetParameter': 'locationMainGroup', 'values': [
+            self.facet('locations', ('Paris, France', 'home-city'))]}]
+        self.filtered[first] = [dict(fx.WorkdayHomeFirst.listing(n, 'France'), title='Example Clerk')
+                                for n in range(41)]
+        self.failures[20] = [(429, {})] * 4
+        result = self.run_search()
+        self.assertTrue(result['boards'][0]['full_read'])
+        self.assertEqual(result['boards'][0]['city']['read'], 'partial')
+        self.requests.clear()
+        self.run_search(fx.TODAY + timedelta(days=1))
+        self.assertEqual(self.requests[0][:3], (first, {}, 0))
+        city_offsets = [r[2] for r in self.requests if r[1] == {'locations': ['home-city']}]
+        self.assertEqual(city_offsets[0], 20)
+
+    def test_city_pass_does_not_duplicate_review_candidates(self):
+        first, _ = self.country_boards()
+        self.profile['search']['companies'] = [self.company]
+        self.profile['work_rules']['authorized_countries'] = ['France']
+        self.profile['work_rules']['home_country'] = 'France'
+        self.facets[first] = [{'facetParameter': 'locationMainGroup', 'values': [
+            self.facet('locations', ('Paris, France', 'home-city'))]}]
+        self.filtered[first] = self.listings
+        batches = ds.run(self.profile, ds.boards.fetch_json, self.backlog, fx.TODAY, review_queries={})
+        jobs = next(batch[2] for batch in batches if batch[0] == 'workday')
+        links = [job['link'] for job in jobs]
+        self.assertTrue(links)
+        self.assertEqual(len(links), len(set(links)))
+        self.assertIn('City follow-up: complete', next(batch[4] for batch in batches if batch[0] == 'workday'))
+        self.assertTrue(any(r[1] == {'locations': ['home-city']} for r in self.requests))
+
+    def test_changed_city_facet_does_not_reuse_old_cursor(self):
+        first, _ = self.country_boards()
+        self.profile['search']['companies'] = [self.company]
+        self.profile['work_rules']['authorized_countries'] = ['France']
+        self.profile['work_rules']['home_country'] = 'France'
+        def facet(token):
+            return [{'facetParameter': 'locationMainGroup', 'values': [
+                self.facet('locations', ('Paris, France', token))]}]
+        self.facets[first] = facet('old-city')
+        self.filtered[first] = [dict(fx.WorkdayHomeFirst.listing(n, 'France'), title='Example Clerk')
+                                for n in range(41)]
+        self.failures[20] = [(429, {})] * 4
+        self.run_search()
+        self.facets[first] = facet('new-city')
+        self.requests.clear()
+        self.run_search(fx.TODAY + timedelta(days=1))
+        offsets = [r[2] for r in self.requests if r[1] == {'locations': ['new-city']}]
+        self.assertEqual(offsets[0], 0)
+
     def test_worldwide_failure_preserves_home_result(self):
         first, _ = self.country_boards()
         self.profile['search']['companies'] = [self.company]

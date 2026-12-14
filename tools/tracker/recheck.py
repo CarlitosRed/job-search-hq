@@ -152,9 +152,15 @@ def stale_boards(storage, today, days=3, current=None):
 
 
 def record_board_reads(db, run_id, today, read_at, reads):
+    def reason(row):
+        city = row.get('city') if row['provider'] == 'workday' else None
+        prefix = f"City follow-up: {city['read']}, {city['rows']} rows. " if city else ''
+        if city and city.get('reason'):
+            prefix += city['reason'] + ' '
+        return (prefix + row.get('reason', ''))[:200]
     db.executemany('INSERT INTO board_reads(run_id,date,provider,board,read,rows,reason,read_at) VALUES (?,?,?,?,?,?,?,?)',
                    [(run_id, today, row['provider'], row['board'], row['read'],
-                     row['rows'], row.get('reason', '')[:200], read_at) for row in reads])
+                     row['rows'], reason(row), read_at) for row in reads])
 
 
 def recheck(storage, snapshot, today, run_id, link_check, backlog=None, dry_run=False, budget_seconds=600,
@@ -191,12 +197,18 @@ def recheck(storage, snapshot, today, run_id, link_check, backlog=None, dry_run=
         key = (source['provider'], source['board'])
         source = dict(source)
         worldwide = source.get('worldwide')
+        city = source.get('city') if source['provider'] == 'workday' else None
         if (source['provider'] == 'workday' and worldwide and worldwide['read'] == 'complete'
                 and worldwide.get('full_read') is True and not worldwide.get('skipped_rows')):
             # Prefer home details for a URL the worldwide pass also found.
             seen = {(row[0], row[1]) for row in source['seen']}
             source = dict(worldwide, seen=source['seen'] + [
                 row for row in worldwide['seen'] if (row[0], row[1]) not in seen])
+        if city:
+            seen = {(row[0], row[1]) for row in source['seen']}
+            source['seen'] = source['seen'] + [row for row in city.get('seen', [])
+                                               if (row[0], row[1]) not in seen]
+            source['city'] = city
         if (source['provider'] == 'workday' and source['read'] == 'complete'
                 and (source.get('full_read') is False or source.get('skipped_rows', 0))):
             source.update(read='partial', reason=source.get('reason') or 'Workday coverage was incomplete.')
