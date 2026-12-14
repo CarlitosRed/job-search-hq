@@ -700,23 +700,39 @@ body.is-dragging .board .col.over{border-color:var(--blue)}
 .toolbar-space{flex:1}
 .fcount{white-space:nowrap}
 .fchips{margin-top:8px}
-.listcol,.lcards{display:flex;flex-direction:column;gap:6px;min-width:0}
-.lrow-h,.lcard{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(86px,.8fr) 30px;gap:8px;align-items:center;padding:7px 10px;border:1px solid transparent}
-.lrow-h{font-size:11.5px;font-weight:600;color:var(--mute)}
-.lcard{cursor:pointer;border-color:var(--line);border-radius:12px}
+.listcol,.lcards{display:flex;flex-direction:column;gap:0;min-width:0}
+.lrow-h,.lcard{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(90px,.8fr) 36px;gap:8px;align-items:center;padding:9px 10px;border:0;border-bottom:1px solid color-mix(in srgb,var(--ink) 8%,transparent)}
+.lrow-h{padding:6px 10px 8px;font-size:11.5px;font-weight:600;color:var(--mute);border-bottom:1px solid var(--line)}
+.lcard{cursor:pointer;background:transparent;border-radius:0;box-shadow:none;transition:background .12s ease}
+.lcard:last-child{border-bottom-color:transparent}
+.lcard:hover{background:color-mix(in srgb,var(--ink) 3.5%,transparent);border-color:transparent;border-bottom-color:color-mix(in srgb,var(--ink) 10%,transparent);box-shadow:none}
+.lcard.sel{background:color-mix(in srgb,var(--blue) 8%,transparent);border-color:transparent;border-bottom-color:color-mix(in srgb,var(--blue) 18%,transparent);box-shadow:inset 3px 0 0 0 var(--blue)}
+.lcard:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
 .lcard .ro,.lcard .co{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lcard .ro{color:var(--ink)}
 .lcard .co{color:var(--mute);font-size:11.5px;font-weight:500}
-.row-stage{min-width:0;width:100%;padding:4px;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:6px;font:inherit;font-size:12px}
-.lcard .fit-chip{justify-self:start;padding:2px 4px;font-variant-numeric:tabular-nums}
+.row-stage-wrap{position:relative;display:inline-flex;align-items:center;justify-self:start;max-width:100%;min-height:28px;border-radius:6px;transition:background .12s ease}
+.row-stage-wrap:hover{background:color-mix(in srgb,var(--ink) 6%,transparent)}
+.row-stage-wrap:has(:focus-visible){outline:2px solid var(--blue);outline-offset:1px}
+.row-stage-label{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%;padding:2px 6px 2px 3px;font-size:12.5px;font-weight:500;color:var(--ink2);line-height:1.3;pointer-events:none}
+.row-stage-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row-stage-caret{width:12px;height:12px;flex:none;color:var(--mute);transition:color .12s ease}
+.row-stage-wrap:hover .row-stage-label,.row-stage-wrap:hover .row-stage-caret{color:var(--ink)}
+.row-stage{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;background:transparent;color:var(--ink);font:inherit;font-size:12.5px;opacity:0;cursor:pointer;appearance:none;-webkit-appearance:none}
+.row-stage option{background-color:var(--card);color:var(--ink)}
+.lcard .fit-chip{justify-self:start;padding:0;border:0;border-radius:0;background:transparent;font-variant-numeric:tabular-nums}
+.lcard .fit-chip.g,.lcard .fit-chip.a,.lcard .fit-chip.r,.lcard .fit-chip.u{background:transparent}
+.lcard .fit-chip:not(.g):not(.a):not(.r):not(.u){color:var(--ink)}
+.lcard .fit-chip.u{color:var(--mute);font-weight:500}
 @media (width < 760px){
  .fdd{display:none}
  .mobile-filters{display:inline-flex}
  .list-toolbar .pref-pill{min-height:36px}
  .list-toolbar .list-views{flex:0 0 100%;margin:0}
  .lrow-h{display:none}
- .lcard{grid-template-columns:minmax(0,1fr) minmax(94px,auto) 36px;row-gap:4px}
+ .lcard{grid-template-columns:minmax(0,1fr) minmax(94px,auto) 36px;row-gap:4px;padding:10px 8px}
  .lcard .t{grid-column:1/-1}
+ .row-stage-wrap{min-height:44px}
  .row-stage{font-size:16px}
 }
 .gd-actions-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px}
@@ -1144,7 +1160,8 @@ const fitChip=(j,compact=false)=>{
  const action=fitAction(j);
  const score=action===UNSCORED?"–":fitScore(j).toFixed(1);
  const label=action===UNSCORED?action:score+" · "+action;
- if(compact)return `<span class="chip fit-chip ${SCORE_ACTIONS[action][0]}" aria-label="${esc(label)}" title="${esc(label)}">${score}</span>`;
+ const cls=compact&&action===UNSCORED?"u":SCORE_ACTIONS[action][0];
+ if(compact)return `<span class="chip fit-chip ${cls}" aria-label="${esc(label)}" title="${esc(label)}">${score}</span>`;
  return '<span class="chip fit-chip '+SCORE_ACTIONS[action][0]+'">'+label+'</span>';
 };
 const REQUIREMENT_STATE={supported:["Supported","g"],adjacent:["Close","a"],gap:["Missing","r"],unknown:["Unclear",""]};
@@ -1390,13 +1407,17 @@ function locLine(j){return`<div class="loc"><span>${esc(j.Where||"Location not l
 function listRow(j){
  const stage=stageOf(j),k=key(j),location=place(j);
  const dim=closedStage(stage)||j._open==="closed";
+ const stageText=stage.id==="other"?sl(j["My status"]):stage.label;
  return `<article class="card lcard ${dim?"dim":""} ${S.sel===k?"sel":""}" tabindex="0" data-k="${esc(k)}" data-drawer-trigger="list:${esc(k)}" aria-label="${esc(jname(j))}, ${esc(j.Role)}, ${esc(sl(j["My status"]))}">
   <div class="t"><b class="ro" title="${esc(j.Role)}">${esc(j.Role)}</b><small class="co" title="${esc(j.Company)}">${esc(j.Company)}</small></div>
   <div class="loc" title="${esc(location)}"><span>${esc(location)}</span></div>
-  <select class="row-stage" aria-label="Stage for ${esc(j.Role)} at ${esc(j.Company)}"${PENDING.has(k)?" disabled":""}>
-   ${stage.id==="other"?`<option value="" selected disabled>${esc(sl(j["My status"]))}</option>`:""}
-   ${STAGE_OPTIONS.map(s=>`<option value="${esc(s.drop)}"${s===stage?" selected":""}${allowedMove(j,s)?"":" disabled"}>${esc(s.label)}</option>`).join("")}
-  </select>
+  <span class="row-stage-wrap">
+   <span class="row-stage-label" aria-hidden="true"><span class="row-stage-text">${esc(stageText)}</span><svg class="row-stage-caret" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
+   <select class="row-stage" aria-label="Stage for ${esc(j.Role)} at ${esc(j.Company)}"${PENDING.has(k)?" disabled":""}>
+    ${stage.id==="other"?`<option value="" selected disabled>${esc(sl(j["My status"]))}</option>`:""}
+    ${STAGE_OPTIONS.map(s=>`<option value="${esc(s.drop)}"${s===stage?" selected":""}${allowedMove(j,s)?"":" disabled"}>${esc(s.label)}</option>`).join("")}
+   </select>
+  </span>
   ${fitChip(j,true)}
  </article>`;
 }
@@ -2375,7 +2396,7 @@ document.addEventListener("click",async e=>{const t=e.target;
  const cp=t.closest("[data-copy]");if(cp){try{await navigator.clipboard.writeText(cp.dataset.copy);toast("Link copied")}catch{toast("Couldn't copy",true)}return}
  const sv=t.closest("[data-savenote]");if(sv){const art=sv.closest("[data-k]"),ta=art.querySelector("[data-note]");const j=byKey(art.dataset.k);
   sv.disabled=true;sv.textContent="Saving…";if(await saveNote(j,ta.value)){noteState(ta)}else{sv.disabled=false;sv.textContent="Save notes"}return}
- const card=t.closest(".card[data-k]");if(card&&!t.closest("a,button,select,input,textarea,.drag-handle,.bcard-move-wrap")){openJob(card.dataset.k,card)}});
+ const card=t.closest(".card[data-k]");if(card&&!t.closest("a,button,select,input,textarea,.drag-handle,.bcard-move-wrap,.row-stage-wrap")){openJob(card.dataset.k,card)}});
 document.addEventListener("change",e=>{const t=e.target;
  if(t.dataset.f){
   const f=t.dataset.f;
