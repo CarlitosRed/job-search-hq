@@ -572,7 +572,7 @@ async function openPcSettings(trigger){
 
 /* Frontend draft preview section: Fit checks (queued "Check fit and create CV" roles + tailored CVs).
    Cleanly isolated with fitChecksDraft* helpers for straightforward backend endpoint wiring later. */
-const FC_DRAFT_STATE={filter:'all',selected:''};
+const FC_DRAFT_STATE={filter:'all',selected:'',referrals:''};
 let FC_DRAFT_WRAPPED_POSTINGS=false;
 function fitChecksDraftStarSvg(){
  return '<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
@@ -680,6 +680,28 @@ function fitChecksDraftDecisionBadge(decision,status){
  if(status==='cv')return '<span class="fc-badge blue">CV created</span>';
  return '<span class="fc-badge">Queued in List</span>';
 }
+// CHQ-100: referral shortcuts are manual and per posting; fit labels never trigger them.
+function fitChecksReferralTerms(selected){
+ const company=String(selected.company||'').trim(),title=String(selected.title||'').trim();
+ const placeholder=/^(?:company|checked role|unknown(?: company| employer| role| title)?|(?:company|employer|role|title) (?:unknown|not listed|not specified)|not (?:listed|specified|available)|n\/?a|[-–—]+)$/i;
+ if(!company||!title||placeholder.test(company)||placeholder.test(title))return null;
+ return {company,title};
+}
+function fitChecksShowReferrals(id){FC_DRAFT_STATE.referrals=String(id||'')}
+function fitChecksReferralLinks(selected){
+ const terms=fitChecksReferralTerms(selected);
+ if(!terms)return '';
+ if(FC_DRAFT_STATE.referrals!==selected.id)
+  return `<button type="button" class="btn ghost" data-fc-referrals="${esc(selected.id)}">Find referrals</button>`;
+ // Plain links: nothing is fetched until the user opens one in a new tab.
+ const link=(label,keywords)=>{
+  const url=new URL('https://www.linkedin.com/search/results/people/');
+  url.searchParams.set('keywords',keywords);
+  return `<a class="btn ghost" href="${esc(url.href)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+ };
+ return link('Find people at this company (LinkedIn)',terms.company)+
+  link('Find people in similar roles (LinkedIn)',terms.company+' '+terms.title);
+}
 function renderFitChecksDraftView(){
  const root=$('#v-fit-checks');
  if(!root||root.hidden)return;
@@ -751,6 +773,7 @@ function renderFitChecksDraftView(){
      </div>
     </div>
     <div class="fc-detail-actions">
+     ${fitChecksReferralLinks(selected)}
      ${selected.cvDoc?`<button type="button" class="btn primary" data-pc-file="${esc(selected.cvDoc.id)}" data-kind="cv">${IC.dl}Download CV (.docx)</button>`:''}
      ${selected.cvMarkdown?`<button type="button" class="btn ghost" data-fc-copy-md="${esc(selected.id)}">Copy CV Markdown</button>`:''}
      ${j?`<button type="button" class="btn ghost" data-fc-open-list="${esc(j._id)}">Inspect in List</button>`:''}
@@ -830,6 +853,8 @@ function fitChecksDraftInit(){
    if(f){FC_DRAFT_STATE.filter=f.dataset.fcFilter||'all';renderFitChecksDraftView();return}
    const s=e.target.closest('[data-fc-select]');
    if(s){FC_DRAFT_STATE.selected=s.dataset.fcSelect||'';renderFitChecksDraftView();return}
+   const fr=e.target.closest('[data-fc-referrals]');
+   if(fr){fitChecksShowReferrals(fr.dataset.fcReferrals);renderFitChecksDraftView();return}
    const gl=e.target.closest('[data-fc-go-list]');
    if(gl){S.view='list';render();return}
    const ol=e.target.closest('[data-fc-open-list]');
