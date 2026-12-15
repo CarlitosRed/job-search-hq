@@ -364,6 +364,27 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn('https://example.invalid/jobs/unlisted',
                       [job['link'] for job in rows if job.get('open') is False])
 
+    def test_a_workable_posting_removed_by_the_employer_is_forwarded_as_closed(self):
+        self.board_rows, self.board_name = [], 'Other Widgets'
+        for status in (404, 410, 503):
+            with self.subTest(status=status):
+                listing = fixtures.FakeWorkable([{'title': ROLE, 'company': COMPANY}])
+
+                def workable(method, url, status=status, listing=listing, **kwargs):
+                    if '/view/' in url:
+                        raise HTTPError(url, status, '', None, None)
+                    return listing(method, url, **kwargs)
+                self.workable_fixture = workable
+                profile = self.profile()
+                profile['id'] = f'workable-{status}'
+                closed = []
+                try:
+                    results = self.search(profile, review_queries={'himalayas': ['Example analyst']})
+                    closed = [job['link'] for result in results for job in result[2] if job.get('open') is False]
+                except HTTPError:
+                    pass  # A temporary error is not evidence of closure.
+                self.assertEqual(bool(closed), status != 503, (status, closed))
+
     def test_posting_can_prove_lever_or_ashby_without_the_requested_title(self):
         self.board_name = 'Other Widgets'
         for provider, host, path, role_field, url_field in (

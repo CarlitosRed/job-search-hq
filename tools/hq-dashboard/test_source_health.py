@@ -106,6 +106,18 @@ class SourceHealth(unittest.TestCase):
         self.shadow.enqueue(self.profile, self.day, self.queue, None, [('agent_search', '', [closed], 1, '')])
         self.assertEqual(self.view()['jobs'], [])
 
+    def test_a_closure_only_withdraws_the_posting_it_names(self):
+        jobs = [dict(self.job, link=f'https://jobs.healthy.example/{index}', posting_id=str(index),
+                     title=f'Research Analyst {index}') for index in (1, 2, 3)]
+        self.shadow.enqueue(self.profile, self.day, self.queue, None, [('careers_page', '', jobs, 3, '')])
+        self.assertEqual(len(self.view()['jobs']), 3)
+        # Same employer and provider as the others, but a different link and posting id.
+        closed = dict(provider='greenhouse', company='Healthy', link='https://jobs.healthy.example/2#apply',
+                      posting_id='2', open=False, withdraw_only=True)
+        self.shadow.enqueue(self.profile, self.day, self.queue, None, [('careers_page', '', [closed], 0, '')])
+        self.assertEqual(sorted(job['link'] for job in self.view()['jobs']),
+                         ['https://jobs.healthy.example/1', 'https://jobs.healthy.example/3'])
+
     def queued(self, url, **facts):
         job = dict(self.job, link=url, **facts)
         self.shadow.enqueue(self.profile, self.day, self.queue, None, [('careers_page', '', [job], 1, '')])
