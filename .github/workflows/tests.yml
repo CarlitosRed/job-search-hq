@@ -61,6 +61,7 @@ jobs:
       - run: python -I tools/hq-dashboard/test_employer_postings.py
       - run: python -I tools/hq-dashboard/test_chq45_search_gaps.py
       - run: python -I tools/hq-dashboard/test_agent_search.py
+      - run: python -I tools/hq-dashboard/test_source_health.py
       - run: python -I tools/hq-dashboard/test_agent_auth_folder.py
       - run: python -I tools/hq-dashboard/test_automatic_read_hosts.py
       - run: python -I tools/context-server/tests/test_server.py
