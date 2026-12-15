@@ -138,6 +138,33 @@ class ReviewWorkdayRegressions(TestCase):
             self.assertEqual([body['offset'] for method, body in calls if method == 'POST'][:2], [0, 800])
         self.assertFalse(read['full_read'])
 
+    def assert_queued_posting_withdrawn(self, detail):
+        self.workday()
+        listing = dict(title='Data Analyst', externalPath='/job/Data-Analyst_R1',
+                       locationsText='Uruguay', postedOn='Posted 2 Days Ago')
+        info = {'jobReqId': 'R1', 'location': 'Uruguay', 'startDate': (DAY - timedelta(days=2)).isoformat()}
+        state = dict(info=info)
+
+        def api(method, url, body=None, **kwargs):
+            if method == 'GET':
+                if state['info'] is None:
+                    raise HTTPError(url, 404, 'Not Found', Message(), None)
+                return {'jobPostingInfo': state['info']}
+            return {'total': 1, 'jobPostings': [listing]}
+
+        batches, _ = self.find(api)
+        self.assertEqual(shadow.enqueue(self.profile, DAY, self.queue, None, batches), 1)
+        state['info'] = None if detail is None else dict(info, **detail)
+        batches, _ = self.find(api)
+        shadow.enqueue(self.profile, DAY, self.queue, None, batches)
+        self.assertEqual(shadow.review(self.queue, self.profile['id'], DAY)['jobs'], [])
+
+    def test_workday_posting_that_cannot_be_applied_to_leaves_the_queue(self):
+        self.assert_queued_posting_withdrawn({'canApply': False})
+
+    def test_workday_posting_whose_details_were_removed_leaves_the_queue(self):
+        self.assert_queued_posting_withdrawn(None)
+
     def test_page_zero_429_is_recorded_and_retried(self):
         board = self.workday()
         self.profile['search']['workday_board_budget_seconds'] = 2
@@ -164,7 +191,7 @@ class ReviewWorkdayRegressions(TestCase):
         self.assertEqual(read['read'], 'complete')
         self.assertEqual(offsets, [0, 0])
 
-    def test_page_zero_429_retries_in_the_same_run_when_budget_allows(self):
+    def test_page_zero_429_is_not_retried_even_when_the_budget_allows(self):
         self.workday()
         headers = Message()
         headers['Retry-After'] = '0'
@@ -172,13 +199,11 @@ class ReviewWorkdayRegressions(TestCase):
 
         def api(method, url, body=None, **kwargs):
             calls.append(body['offset'])
-            if len(calls) == 1:
-                raise HTTPError(url, 429, 'Too Many Requests', headers, None)
-            return {'total': 0, 'jobPostings': []}
+            raise HTTPError(url, 429, 'Too Many Requests', headers, None)
 
         _, read = self.find(api)
-        self.assertEqual(read['read'], 'complete')
-        self.assertEqual(calls, [0, 0])
+        self.assertEqual((read['read'], read['http_status']), ('partial', 429))
+        self.assertEqual(calls, [0])
 
 
 if __name__ == '__main__':

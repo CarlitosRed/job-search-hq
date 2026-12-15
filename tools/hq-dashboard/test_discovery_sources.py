@@ -331,10 +331,9 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(len([url for _, url in self.calls if url.hostname == 'himalayas.app']), 1)
         self.calls.clear()
         self.himalayas_status = 429
-        self.search()
-        times = [stamp for stamp, url in self.calls if url.hostname == 'himalayas.app']
-        self.assertGreaterEqual(times[1] - times[0], 4)
-        self.assertTrue(all(b - a >= 2 for a, b in zip(times[1:], times[2:])))
+        out = self.search()
+        self.assertEqual(out['boards'][0]['read'], 'failed')
+        self.assertEqual(len([url for _, url in self.calls if url.hostname == 'himalayas.app']), 1)
         self.calls.clear()
         self.clock += 3600
         self.jobicy_status = 403
@@ -354,6 +353,16 @@ class DiscoveryTests(unittest.TestCase):
         self.search(day=DAY + timedelta(days=1))
         self.assertEqual([url.path for _, url in self.board_calls()], ['/v1/boards/fable/jobs'])
         self.assertIn(role, [job['title'] for job, _ in self.saved() if job['fact_reason'] == ds.KEPT_FOR_REVIEW])
+
+    def test_an_unlisted_discovered_posting_is_forwarded_as_closed(self):
+        self.board_rows, self.board_name = [], 'Other Widgets'
+        self.extra_boards['api.ashbyhq.com', '/posting-api/job-board/fable'] = dict(jobs=[dict(
+            id='1', title=ROLE, descriptionPlain=f'Join {COMPANY}.', location='Exampleland', isListed=False,
+            jobUrl='https://example.invalid/jobs/unlisted', publishedAt=DAY.isoformat())])
+        results = self.search(review_queries={'himalayas': ['Example analyst']})
+        rows = [job for result in results for job in result[2]]
+        self.assertIn('https://example.invalid/jobs/unlisted',
+                      [job['link'] for job in rows if job.get('open') is False])
 
     def test_posting_can_prove_lever_or_ashby_without_the_requested_title(self):
         self.board_name = 'Other Widgets'

@@ -95,15 +95,7 @@ def fetch_posting(fetch, url, wait):
             return fetch('GET', url), None
         except HTTPError as error:
             code = error.code
-            delay = None
-            if code == 429 and attempt == 0:
-                header = error.headers.get('Retry-After') if error.headers else None
-                delay = boards.retry_after(header)
-                delay = 2.0 if delay is None else delay
             error.close()
-            if delay is not None and delay <= 10:
-                wait(delay)
-                continue
             if code in (404, 410):
                 return None, result('closed', 'The employer removed the posting.', status=code)
             reason = ('The employer API asked us to slow down.' if code == 429
@@ -225,6 +217,13 @@ def _read(url, fetch, today, company, resolve, wait, cache, languages):
             if status in (404, 410):
                 return result('closed', 'The employer removed the posting.', status=status)
             return result('unread', f'The employer API returned HTTP {status}.', status=status)
+        except ValueError as error:
+            # The search transport reports the status without an HTTPError. Only these two
+            # providers answer the first request for the posting itself.
+            status = getattr(error, 'status', None)
+            if provider in ('oracle', 'successfactors') and status in (404, 410):
+                return result('closed', 'The employer removed the posting.', status=status)
+            return result('unread', UNREAD_REASON, status=status)
         if normalized is False or normalized and normalized.get('open') is False:
             return result('closed', 'The employer is no longer accepting applications.')
         return result('open', job=normalized) if normalized else result('unread', UNREAD_REASON)

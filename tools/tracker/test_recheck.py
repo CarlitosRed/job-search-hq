@@ -594,7 +594,7 @@ class ReviewFixes2(Base):
         def fetch(link, timeout=None):
             calls.append(timeout)
             return (429, '')
-        result = recheck.link_status('https://careers.example/jobs/1', fetch=fetch, wait=1,
+        result = recheck.link_status('https://careers.example/jobs/1', fetch=fetch,
                                      deadline=time.monotonic() + 0.05)
         self.assertEqual(result[0], 'unclear')
         self.assertEqual(len(calls), 1)
@@ -631,17 +631,11 @@ class LinkStatus(unittest.TestCase):
             with self.subTest(notice=notice):
                 self.assertEqual(recheck.classify(200, 'Research Analyst\n' + notice, title='Research Analyst'), ('open', ''))
 
-    def test_429_is_retried_once(self):
+    def test_429_is_never_retried(self):
         calls = []
-
-        def fetch(link):
-            calls.append(link)
-            return (429, '') if len(calls) == 1 else (404, '')
-        self.assertEqual(recheck.link_status('https://careers.example/jobs/1', fetch=fetch, wait=0)[0], 'gone')
-        calls.clear()
-        self.assertEqual(recheck.link_status('https://careers.example/jobs/1', fetch=lambda l: calls.append(l) or (429, ''),
-                                             wait=0)[0], 'unclear')
-        self.assertEqual(len(calls), 2)
+        answer = recheck.link_status('https://careers.example/jobs/1',
+                                     fetch=lambda link: calls.append(link) or (429, ''))
+        self.assertEqual((answer[0], len(calls)), ('unclear', 1))
 
 
 class WorkdayCoverage(Base):

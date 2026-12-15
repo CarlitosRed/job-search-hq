@@ -346,6 +346,10 @@ def run_locked(root, now, fetch, force, trigger, config, slot, link_check, compl
                            f"and hid {hidden or '0'}.")
                 if row['reason']:
                     detail += ' ' + row['reason']
+            blocked = [row['board'] for row in result.get('boards', [])
+                       if daily_search.boards.BLOCKED_REASON.search(row.get('reason', ''))]
+            if blocked:
+                detail += BLOCKED_BY + ', '.join(dict.fromkeys(blocked)) + '.'
             if not daily_search.boards_read(result):
                 # An outage skips closing, but its readings are still useful.
                 tracker = work / 'applications-tracker.sqlite3'
@@ -507,6 +511,14 @@ def run_locked(root, now, fetch, force, trigger, config, slot, link_check, compl
         return finish('done_with_warnings' if warning else 'done')
 
 
+BLOCKED_BY = ' Blocked, and not retried: '
+
+
+def blocked_note(detail):
+    names = detail.partition(BLOCKED_BY)[2]
+    return (BLOCKED_BY + names).strip() if names else ''
+
+
 def last_search_label(finished, now):
     day = 'today' if finished.date() == now.date() else f'on {finished:%b} {finished.day}'
     return f'Last search {day} at {finished:%H:%M}'
@@ -575,6 +587,8 @@ def status(record_path, now=None, at=None, enabled=True, *, daily_clock=None, re
                         message += '.'
                 else:
                     message = 'Last daily search failed while ' + label + '. Nothing was lost; it retries at the next run.'
+                    if note := blocked_note(phases.get('search', {}).get('detail', '')):
+                        message += ' ' + note
                 result.update(state='failed', tone='r', message=message)
             elif result['missed_since']:
                 day = date.fromisoformat(result['missed_since'])
@@ -593,6 +607,8 @@ def status(record_path, now=None, at=None, enabled=True, *, daily_clock=None, re
                             if name.startswith('copy:') and p['status'] == 'failed']
                 if phases.get('search', {}).get('status') == 'partial':
                     warnings.append('some job boards could not be checked')
+                if note := blocked_note(phases.get('search', {}).get('detail', '')):
+                    warnings.append(note.rstrip('.'))
                 if phases.get('recheck', {}).get('status') == 'partial':
                     warnings.append(last_output_line(phases['recheck']['detail']))
                 if phases.get('judge', {}).get('status') == 'partial':

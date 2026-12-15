@@ -609,8 +609,13 @@ class SearchSource(Base):
         self.assertIn('location filter could not be confirmed', out['boards'][0]['reason'])
         self.assertEqual(out['boards'][0]['read'], 'failed')
 
+    def test_429_stops_workable_for_the_run(self):
+        fake = FakeWorkable([{} for _ in range(5)], error=(429, {'Retry-After': '4'}))
+        self.search(fake, self.profile('Example analyst', 'Fictional duty'))
+        self.assertEqual(len(fake.calls), 1, fake.calls)
+
     def test_caps_distinct_phrases_request_spacing_and_retry_after(self):
-        fake = FakeWorkable([{} for _ in range(45)], error=(429, {'Retry-After': '4'}),
+        fake = FakeWorkable([{} for _ in range(45)], error=(503, {'Retry-After': '4'}),
                             query_rows={'Example analyst': range(30), 'Fictional duty 0': range(30, 45)})
         self.search(fake, self.profile('Example analyst', 'EXAMPLE ANALYST', *[f'Fictional duty {i}' for i in range(40)]))
         listing = [url for url in fake.calls if '/jobs.md?' in url]

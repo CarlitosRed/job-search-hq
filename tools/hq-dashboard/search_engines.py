@@ -499,6 +499,7 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
         except HTTPError as error:
             code = error.code
             if code == 429 and retry_rate_limits:
+                blocked[domain] = 'The site blocked access (HTTP 429).'
                 raise
             error.close()
             if code in (401, 429) or (code == 403 and not market_request):
@@ -514,7 +515,7 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
         try:
             return public_read(fetch, method, url, body, retry_rate_limits=retry_rate_limits)
         except ReadStopped as error:
-            raise search.boards.BoardReadError(str(error)) from None
+            raise search.boards.BoardReadError(str(error), error.status) from None
 
     def get_workable(method, url, *, deadline):
         return public_read(search.workable.fetch_text, method, url, deadline=deadline, boards=search.boards,
@@ -624,6 +625,7 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
         candidates[board_key(board)] = board
 
     page_jobs, page_errors, agent_jobs = [], [], []
+    removed = []  # Links the employer says are gone or no longer open.
     employer_cache = {}
     agent_reasons, agent_boards = {}, set()
     careers_reason = skip_reason('careers_page')
@@ -648,7 +650,8 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
 
         page_jobs, _, detected, errors = careers.read(
             polite, [url for url in urls if not read_disallowed(url)], day, blocked,
-            lead_hosts=prefs.search['lead_hosts'], languages=prefs.search['posting_languages'])
+            lead_hosts=prefs.search['lead_hosts'], languages=prefs.search['posting_languages'],
+            on_gone=removed.append)
         page_errors.extend(errors)
         postings = load('employer_postings')
         read_links = {job['link'].split('#', 1)[0] for job in page_jobs if not job.get('lead')}
@@ -663,6 +666,8 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
                                     cache=employer_cache, languages=prefs.search['posting_languages'])
             if reading['state'] == 'open':
                 page_jobs.append(reading['job'])
+            elif reading['state'] == 'closed':
+                removed.append(url)
         url_boards = [(url, careers.board_for(url)) for url in urls]
         detected_hosts = {board['host']: board for board in detected if board.get('host')}
         board_labels = {board_key(board): employer_links[url.split('#', 1)[0]]
@@ -710,6 +715,10 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
                     if headers:
                         return employer_api(method, url, body, headers=headers, timeout=careers.TIMEOUT)
                     return api(method, url, body, timeout=careers.TIMEOUT)
+                except HTTPError as error:
+                    if error.code in search.boards.BLOCK_STATUSES:
+                        blocked[domain] = f'The site blocked access (HTTP {error.code}).'
+                    raise
                 except SiteBlocked:
                     blocked[domain] = SITE_BLOCKED
                     raise
@@ -754,9 +763,9 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
                     agent_jobs.append(dict(provider=target['provider'], company=row['company'], title=row['title'],
                                            link=url, posting_id=target['posting_id'], open=False))
                 else:
-                    if blocked.get(api_host) == SITE_BLOCKED:
-                        blocked[page_host] = SITE_BLOCKED
-                        reason = SITE_BLOCKED
+                    if api_host in blocked:
+                        # Reading the posting's web page instead would work around the refusal.
+                        blocked[page_host] = reason = blocked[api_host]
                     if reason == postings.TIMEOUT_REASON:
                         timed_out_hosts.add(api_host)
                     agent_urls.append(url)
@@ -767,7 +776,7 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
 
             agent_page_jobs, _, detected, errors = careers.read(
                 read_agent_page, agent_urls, day, blocked, lead_hosts=prefs.search['lead_hosts'],
-                languages=prefs.search['posting_languages'], on_posting=confirm_agent_page)
+                languages=prefs.search['posting_languages'], on_posting=confirm_agent_page, on_gone=removed.append)
             agent_jobs.extend(agent_page_jobs)
             page_errors.extend(errors)
             page_errors.extend(reason for reason in dict.fromkeys(api_errors.values()) if reason not in page_errors)
@@ -877,6 +886,8 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
                 link = job['link'].split('#', 1)[0]
                 if job.get('lead') and link in agent_reasons:
                     jobs.append(dict(job, found_by=load(name).LABEL, agent_reason=agent_reasons.pop(link)))
+            # The review list needs these to withdraw a copy queued by an earlier search.
+            jobs.extend(job for job in agent_jobs if job.get('open') is False and not job.get('lead'))
             continue
         seen_hits = set()
         for hit in hits.get(name, []):
@@ -917,7 +928,8 @@ def find(profile, plan, day, backlog, settings, *, api=None, page=None, board_fe
         batches[index] = (name, token, jobs, total, reason)
     for job in page_jobs:
         job['found_by'] = 'Web search' if job['link'] in {row['url'] for row in hits.get('web_search', [])} else 'Employer careers page'
-    batches.append(('careers_page', '', page_jobs + dynamic_jobs, len(page_jobs) + len(dynamic_jobs),
+    gone = [dict(link=url, open=False, withdraw_only=True) for url in dict.fromkeys(removed)]
+    batches.append(('careers_page', '', page_jobs + dynamic_jobs + gone, len(page_jobs) + len(dynamic_jobs),
                     ' '.join(dict.fromkeys([*page_errors, *blocked.values()]))))
     batches.extend(('careers_page', domain, [], 0, reason) for domain, reason in blocked.items() if domain)
     return batches

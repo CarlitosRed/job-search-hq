@@ -144,6 +144,8 @@ def fetch_json(method, url, body=None, *, deadline=None):
     try:
         return json.loads(data)
     except ValueError:
+        if challenge_page(data):
+            raise BoardReadError('the site blocked access', 200) from None
         raise InvalidBoardResponse('returned invalid JSON', 200) from None
 
 
@@ -160,7 +162,19 @@ def fetch_bounded(request, deadline, max_bytes, *, redirect_handler=None, expect
             timeout = min(TIMEOUT, deadline - time.monotonic())
             if timeout <= 0:
                 raise TimeoutError('The job board request timed out.')
-        with build_opener(redirect_handler or NoRedirect).open(request, timeout=timeout) as response:
+        try:
+            opened = build_opener(redirect_handler or NoRedirect).open(request, timeout=timeout)
+        except HTTPError as error:
+            # A bot check can arrive as a 503, which would otherwise be retried.
+            try:
+                challenged = error.code == 503 and challenge_page(error.read(5000))
+            except (OSError, ValueError, KeyError, AttributeError):
+                challenged = False
+            if not challenged:
+                raise
+            error.close()
+            raise BoardReadError('the site blocked access', 503) from None
+        with opened as response:
             if expected_status is not None and response.status != expected_status:
                 raise BoardReadError('returned an unexpected HTTP status', response.status)
             if deadline is None:
@@ -203,6 +217,21 @@ class WorkdayReadLimit(BoardReadError):
 
 class InvalidBoardResponse(BoardReadError):
     """A response with an unreadable or oversized body."""
+
+
+BLOCK_STATUSES = (401, 403, 429)
+BLOCKED_REASON = re.compile(r'HTTP (401|403|429)\b|blocked|asked us to slow down|CAPTCHA|bot check|sign-in', re.I)
+
+
+def is_blocked(error):
+    """A rate limit, bot check or refusal. These are never retried or worked around."""
+    status = getattr(error, 'code', None) or getattr(error, 'status', None)
+    return status in BLOCK_STATUSES or bool(BLOCKED_REASON.search(str(getattr(error, 'explanation', ''))))
+
+
+def challenge_page(raw):
+    text = bytes(raw[:5000]).decode('utf-8', 'replace').lstrip()
+    return text.startswith('<') and bool(posting_text.blocked_page(re.sub(r'<[^>]*>', ' ', text)))
 
 
 def board_failure(error):
@@ -298,33 +327,25 @@ def country_facet(facets, countries, aliases=None, *, city_labels=False):
 
 
 class WorkdayQueue:
-    """Allow another host to run when a Workday read is asked to wait."""
+    """Read several hosts in turn; a host that refuses a read is left alone for the rest of the run."""
     def __init__(self, run_deadline, request_cap=None):
         self.run_deadline = run_deadline
-        self.host_ready = {}
-        self.cooldowns = {}
+        self.refused = {}
         self.requests = {}
         self.request_cap = request_cap
-        self.last_limited = ''
 
     def request(self, host):
+        if host in self.refused:
+            if self.refused[host] == 429:
+                raise WorkdayReadLimit('asked us to slow down', 429)
+            raise BoardReadError('blocked access on this host', 403)
         count = self.requests.get(host, 0)
         if self.request_cap is not None and count >= self.request_cap:
             raise WorkdayReadLimit('reached the per-host request budget', 200)
         self.requests[host] = count + 1
 
-    def succeeded(self, host):
-        self.cooldowns.pop(host, None)
-        if self.last_limited == host:
-            self.last_limited = ''
-
-    def limited(self, host, seconds):
-        now = time.monotonic()
-        self.last_limited = host
-        if seconds is None:
-            seconds = self.cooldowns.get(host, 30)
-            self.cooldowns[host] = min(seconds * 2, 240)
-        self.host_ready[host] = now + seconds
+    def refuse(self, host, status):
+        self.refused[host] = status
 
     def read(self, tasks):
         pending = [(key, host.lower(), start, None, self.run_deadline) for key, host, start in tasks]
@@ -332,24 +353,9 @@ class WorkdayQueue:
         while pending or worldwide:
             if not pending:
                 pending, worldwide = worldwide, []
+            key, host, start, reader, deadline = pending.pop(0)
             now = time.monotonic()
-
-            def ready_at(host):
-                return max(now, self.host_ready.get(host, 0))
-
-            def priority(task):
-                _, host, _, _, deadline = task
-                ready = ready_at(host)
-                # Finish reads that run out of time and give another ready host the next turn.
-                return min(ready, max(now, deadline)), host == self.last_limited
-
-            index = min(range(len(pending)), key=lambda i: priority(pending[i]))
-            key, host, start, reader, deadline = pending.pop(index)
-            ready = ready_at(host)
-            allowed = ready < deadline
-            if allowed and ready > now:
-                time.sleep(ready - now)
-            now = time.monotonic()
+            allowed = now < deadline
             acquired = allowed and now < deadline and _WORKDAY_SLOT.acquire(timeout=deadline - now)
             try:
                 if reader is None:
@@ -492,36 +498,35 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
                 status = error.code
                 seconds = retry_after(error.headers.get('Retry-After')) if error.headers is not None else None
                 failure = board_failure(error)
-                if posting_detail and 300 <= status < 500 and status not in (408, 429):
+                if posting_detail and 300 <= status < 500 and status not in (*BLOCK_STATUSES, 408):
                     raise WorkdayPostingError(failure.explanation, status) from None
-                if status == 429 and queue is not None:
-                    queue.limited(host, seconds)
-                    if delay is None:
-                        raise WorkdayReadLimit('asked us to slow down', status) from None
-                    if not (yield deadline, False):
-                        raise budget_error(status)
-                    pause(0, status)
-                    continue
-                if status not in (429, 503) or delay is None:
+                if status in BLOCK_STATUSES:
+                    if queue is not None:
+                        queue.refuse(host, status)
+                        if status == 429:
+                            raise WorkdayReadLimit('asked us to slow down', status) from None
+                    raise failure from None
+                if status != 503 or delay is None:
                     raise failure from None
                 pause(delay if seconds is None else seconds, status)
             except (OSError, HTTPException, ValueError) as error:
                 if time.monotonic() >= deadline:
                     raise budget_error(getattr(error, 'status', None)) from None
-                if posting_detail and (isinstance(error, InvalidBoardResponse)
-                                       or isinstance(error, BoardReadError) and 300 <= (error.status or 0) < 400):
+                status = getattr(error, 'status', None) or 0
+                if posting_detail and (isinstance(error, InvalidBoardResponse) or isinstance(error, BoardReadError)
+                                       and 300 <= status < 500 and status not in (*BLOCK_STATUSES, 408)):
                     raise WorkdayPostingError(error.explanation, error.status) from None
+                if queue is not None and is_blocked(error):
+                    queue.refuse(host, 403)
                 raise board_failure(error) from None
             else:
-                if queue is not None:
-                    queue.succeeded(host)
                 if time.monotonic() >= deadline:
                     raise budget_error(200)
                 return data
 
     def read_detail(raw):
         pause(page_pause)
-        detail = yield from request('GET', url.rsplit('/', 1)[0] + raw['externalPath'], posting_detail=True)
+        detail = request('GET', url.rsplit('/', 1)[0] + raw['externalPath'], posting_detail=True)
         info = detail.get('jobPostingInfo') if isinstance(detail, dict) else None
         if not isinstance(info, dict):
             raise WorkdayPostingError('returned invalid job details', 200)
@@ -549,10 +554,11 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
             return 0
         return 1 if isinstance(place, str) and re.fullmatch(r'\d+ Locations?', place, re.IGNORECASE) else 2
 
-    def record_failure(raw):
+    def record_failure(raw, error):
         raw.pop('_details_pending', None)
         raw.pop('_details_cached', None)
         raw['_details_failed'] = True
+        raw['_details_gone'] = error.status in (404, 410)
         rows.failed_details[raw['_link']] = today.isoformat()
         rows.skipped_details += 1
 
@@ -561,6 +567,8 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
         raw.pop('_details_pending', None)
         raw.pop('_details_cached', None)
         raw['_details_read'] = True
+        if info.get('canApply') is False or info.get('posted') is False:
+            raw['isListed'] = False
         rows.failed_details.pop(raw['_link'], None)
         details_read += 1
         raw['description'] += ' ' + str(info.get('jobDescription') or '')
@@ -596,9 +604,9 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
             detail_slots += 1
             try:
                 if link not in probed_details:
-                    probed_details[link] = yield from read_detail(raw)
-            except WorkdayPostingError:
-                record_failure(raw)
+                    probed_details[link] = read_detail(raw)
+            except WorkdayPostingError as error:
+                record_failure(raw, error)
                 continue
             except BoardReadError as error:
                 detail_problem = error
@@ -645,7 +653,7 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
             if rows.pages_read and rediscovery_error is None:
                 pause(page_pause)
             try:
-                data = yield from request('POST', url, {'appliedFacets': applied, 'limit': WORKDAY_PAGE_SIZE,
+                data = request('POST', url, {'appliedFacets': applied, 'limit': WORKDAY_PAGE_SIZE,
                                                         'offset': 0 if discover_country else offset, 'searchText': ''})
             except BoardReadError as error:
                 if error.status != 400 or not applied:
@@ -728,7 +736,7 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
                 for title in search_titles[:WORKDAY_TITLE_PROBE_LIMIT]:
                     try:
                         pause(page_pause)
-                        result = yield from request('POST', url, {'appliedFacets': applied, 'limit': WORKDAY_PAGE_SIZE,
+                        result = request('POST', url, {'appliedFacets': applied, 'limit': WORKDAY_PAGE_SIZE,
                                                                  'offset': 0, 'searchText': title})
                     except BoardReadError as error:
                         if error.status not in (400, 422):
@@ -740,14 +748,14 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
                         append_listings(hits, rows.start_offset, probe=True)
             if problem:
                 break
-            yield from enrich([raw for raw in matches if not likely_old(raw)])
+            enrich([raw for raw in matches if not likely_old(raw)])
             if detail_problem:
                 problem = detail_problem
                 break
         elif detail_first and rows.pages_read == 1:
             # Enrich the replayed page before paging consumes the day's budget.
             # Previously failed postings wait for untried matches on later pages.
-            yield from enrich([raw for raw in matches if raw['_link'] not in rows.failed_details])
+            enrich([raw for raw in matches if raw['_link'] not in rows.failed_details])
             if detail_problem:
                 if not list_finished:
                     problem = detail_problem
@@ -765,9 +773,9 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
                         continue
                     info = probed_details.get(last['_link'])
                     if info is None:
-                        info = yield from read_detail(last)
-                except WorkdayPostingError:
-                    record_failure(last)
+                        info = read_detail(last)
+                except WorkdayPostingError as error:
+                    record_failure(last, error)
                     continue
                 except BoardReadError as error:
                     problem = error
@@ -787,7 +795,7 @@ def workday_rows(source, url, fetch, detail_match, today, home_first,
         if problem and not (isinstance(problem, WorkdayReadLimit) and problem.status in (None, 200)):
             # A board-wide error stops further requests. Already-read probes are usable.
             pending_matches = [raw for raw in pending_matches if raw['_link'] in probed_details]
-        yield from enrich(pending_matches)
+        enrich(pending_matches)
     # A cutoff probe may already have a newer answer for a cached or deferred match.
     for raw in rows:
         if ((raw.get('_details_pending') or raw.get('_details_cached'))

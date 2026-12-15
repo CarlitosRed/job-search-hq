@@ -240,7 +240,11 @@ def read(profile, queries, today, boards, fetch, skip_detail, *, prefs=None, mar
     reading = dict(provider=SOURCE, board=f"Workable ({profile['id']})", read='failed', reason='',
                    rows=0, checked=0, seen=[], search_only=True)
 
+    refusals = []
+
     def request(url, kind):
+        if refusals:
+            raise refusals[0]
         nonlocal next_request
         for attempt in range(2):
             now = time.monotonic()
@@ -255,7 +259,10 @@ def read(profile, queries, today, boards, fetch, skip_detail, *, prefs=None, mar
             try:
                 return fetch('GET', url, deadline=deadline)
             except HTTPError as error:
-                if kind != 'list' or error.code not in (429, 503) or attempt or remaining[kind] <= 0:
+                if error.code == 429:
+                    refusals.append(boards.board_failure(error))
+                    raise refusals[0]
+                if kind != 'list' or error.code != 503 or attempt or remaining[kind] <= 0:
                     raise
                 delay = boards.retry_after(error.headers.get('Retry-After')) if error.headers else None
                 error.close()

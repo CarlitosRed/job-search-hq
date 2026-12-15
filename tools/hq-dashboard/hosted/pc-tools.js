@@ -290,6 +290,25 @@ async function pcReviewSave(path,payload){
  }catch(error){status.textContent=error.message;disabled.forEach(button=>button.disabled=false)}
 }
 
+const SOURCE_STATES={blocked:'Blocked',unavailable:'Unavailable',incomplete:'Not fully read',quiet:'Quiet',ok:'Read'};
+
+function pcSourceHealth(sources){
+ let box=$('#to-review-sources');
+ if(!box){
+  if(!sources.length)return;
+  box=document.createElement('details');
+  box.id='to-review-sources';
+  $('#to-review-status').after(box);
+ }
+ box.hidden=!sources.length;
+ const count=state=>sources.filter(source=>source.state===state).length;
+ const summary=Object.keys(SOURCE_STATES).filter(count).map(state=>`${count(state)} ${SOURCE_STATES[state].toLowerCase()}`);
+ const rank=source=>Object.keys(SOURCE_STATES).indexOf(source.state);
+ box.innerHTML=`<summary>Sources in the last search: ${esc(summary.join(', '))}</summary><ul class="plain">${
+  [...sources].sort((a,b)=>rank(a)-rank(b)).map(source=>`<li><strong>${esc(SOURCE_STATES[source.state])}</strong> · ${esc(source.source)}: ${
+   esc(source.state==='quiet'?'reached, no postings.':source.state==='ok'?source.found+' found.':source.reason)}</li>`).join('')}</ul>`;
+}
+
 async function pcReviewRefresh(message=''){
  const status=$('#to-review-status'),jobs=$('#to-review-jobs'),bulk=$('#to-review-bulk');
  const filters=$('#to-review-filters'),suggestions=$('#to-review-suggestions');
@@ -299,6 +318,7 @@ async function pcReviewRefresh(message=''){
   const data=await pcFetch('/api/to-review');
   status.textContent=(message?message+' ':'')+(data.remaining===1?'1 job left to review.':data.remaining+' jobs left to review.');
   if(data.agent_status)status.textContent+=' Search agent: '+data.agent_status;
+  pcSourceHealth(data.sources||[]);
   jobs.replaceChildren();
   suggestions.replaceChildren();
   bulk.hidden=!data.jobs.length;
