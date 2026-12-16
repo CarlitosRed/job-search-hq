@@ -3,7 +3,7 @@
 The [README](../README.md) has the short version.
 
 - **Board, list, overview and contacts** over your tracker, with durable saves. Edits queue and conflicts are shown instead of overwritten. In Excel mode, edits wait while the workbook is open.
-- **Search and review** reads public employer systems, web search and job feeds. The owner gets a newest-first To review list of matching, open postings dated within 14 days. Yes adds a job as Tracked with “Being scored” in Notes. No records a permanent skip and can include a note.
+- **Search and review** reads public employer systems, web search and job feeds. The owner gets a newest-first To review list of matching, open postings dated within 14 days. **Add to tracker** adds a job as Tracked with “Being scored” in Notes. **Skip** records a permanent skip and can include a note.
 - **Scores and stars.** List, Board and Top opportunities show a 1.0 to 5.0 score and an action. The bands start at 4.5 for Apply now, 4.0 for Worth applying, 3.5 for Only with a reason, and 3.0 for Worth a look. Lower scores and postings outside your work rules show Skip. Unscored jobs show Not scored yet. The drawer shows quoted reasons and main requirements with evidence titles. Highest score first puts starred jobs first, then sorts by score and date. With SQLite you can star or unstar a job.
 - **Review a posting.** Paste text or add photos, review requirements and gaps, then ask for a CV or letter.
 - **Evidence first**: the model is asked to use entries in `evidence/` that are marked `verified` or `stated`, `public-safe: yes`

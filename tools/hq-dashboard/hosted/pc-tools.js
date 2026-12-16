@@ -275,19 +275,73 @@ const REVIEW_FILTERS={
 };
 const REVIEW_FIT_LABELS={fit:'Fit',stretch:'Stretch',not_checked:'Not checked yet',out_of_reach:'Out of reach'};
 
+let PC_REVIEW_AGENT='';
+function pcReviewCount(message=''){
+ const left=$('#to-review-jobs').querySelectorAll('article:not([data-answered])').length;
+ $('#to-review-status').textContent=(message?message+' ':'')+(left===1?'1 job left to review.':left+' jobs left to review.')+PC_REVIEW_AGENT;
+ $('#to-review-bulk').hidden=!left;
+}
+
+/* Keep an answered job where it was, with its outcome in place of the actions. */
+function pcReviewResolve(identities,choice){
+ let first=null;
+ for(const card of $('#to-review-jobs').querySelectorAll('article')){
+  if(!identities.includes(card.dataset.identity))continue;
+  card.dataset.answered=choice;
+  card.querySelector('form').remove();
+  card.querySelector('.review-select').remove();
+  card.querySelector('.review-state-note')?.remove();
+  const chip=card.querySelector('.chip');
+  chip.className=choice==='yes'?'chip g':'chip';
+  chip.textContent=choice==='yes'?'In tracker':'Not tracked';
+  const result=card.querySelector('.review-result');
+  result.textContent=choice==='yes'?'In your tracker.':
+   'Skipped. Not added to your tracker, and it won’t be listed for review again.';
+  result.hidden=false;
+  first=first||result;
+ }
+ pcReviewCount(identities.length===1?'1 answer saved.':identities.length+' answers saved.');
+ first?.focus();
+}
+
 async function pcReviewSave(path,payload){
  const status=$('#to-review-status'),section=$('#v-to-review');
  const disabled=Array.from(section.querySelectorAll('button:not([disabled])'));
  disabled.forEach(button=>button.disabled=true);
+ const focusStatus=()=>{status.tabIndex=-1;status.focus()};
+ // A redraw after a failed or partial answer must not lose typed notes.
+ const redraw=async message=>{
+  const notes=new Map(Array.from(section.querySelectorAll('article[data-identity]'),
+   card=>[card.dataset.identity,card.querySelector('[name="reason"]')?.value||'']));
+  const bulkNote=$('#to-review-note').value;
+  await pcReviewRefresh(message);
+  $('#to-review-note').value=bulkNote;
+  for(const card of section.querySelectorAll('article[data-identity]')){
+   const input=card.querySelector('[name="reason"]');
+   if(input)input.value=notes.get(card.dataset.identity)||'';
+  }
+  focusStatus();
+ };
  try{
   const result=await pcFetch('/api/to-review/'+path,{method:'POST',headers:{'Content-Type':'application/json'},
    body:JSON.stringify(payload)});
-  const message=path==='restore'?'Job restored to review.':path==='filter'?'Filter choice saved.':
-   result.answered===1?'1 answer saved.':result.answered+' answers saved.';
-  await pcReviewRefresh(message);
-  status.tabIndex=-1;
-  status.focus();
- }catch(error){status.textContent=error.message;disabled.forEach(button=>button.disabled=false)}
+  // The bulk buttons are not redrawn, so re-enable them on success too.
+  disabled.forEach(button=>button.disabled=false);
+  if(path!=='answer'){
+   await pcReviewRefresh(path==='restore'?'Job restored to review.':'Filter choice saved.');
+   focusStatus();
+  }else if(result.answered===payload.identities.length){
+   pcReviewResolve(payload.identities,payload.choice);
+  }else{
+   // Another tab or an earlier try answered some of these, possibly differently.
+   await redraw(result.answered?`${result.answered} of ${payload.identities.length} answers saved; the rest were already answered.`:
+    'Already answered earlier. Nothing changed.');
+  }
+ }catch(error){
+  disabled.forEach(button=>button.disabled=false);
+  if(path==='answer')await redraw('Couldn’t confirm that save: '+error.message);
+  else status.textContent=error.message;
+ }
 }
 
 const SOURCE_STATES={blocked:'Blocked',unavailable:'Unavailable',incomplete:'Not fully read',quiet:'Quiet',ok:'Read'};
@@ -314,37 +368,49 @@ async function pcReviewRefresh(message=''){
  const filters=$('#to-review-filters'),suggestions=$('#to-review-suggestions');
  const filtered=$('#to-review-filtered'),filteredJobs=$('#to-review-filtered-jobs');
  status.textContent='Loading jobs…';
+ jobs.setAttribute('aria-busy','true');
  try{
   const data=await pcFetch('/api/to-review');
-  status.textContent=(message?message+' ':'')+(data.remaining===1?'1 job left to review.':data.remaining+' jobs left to review.');
-  if(data.agent_status)status.textContent+=' Search agent: '+data.agent_status;
+  PC_REVIEW_AGENT=data.agent_status?' Search agent: '+data.agent_status:'';
   pcSourceHealth(data.sources||[]);
   jobs.replaceChildren();
   suggestions.replaceChildren();
-  bulk.hidden=!data.jobs.length;
   filters.hidden=!data.suggestions.length;
   $('#to-review-note').value='';
-  for(const job of data.jobs){
+  for(const [index,job] of data.jobs.entries()){
    const card=document.createElement('article');
    card.className='review-posting';
+   card.dataset.identity=job.identity;
    const link=pcSearchLink(job.link);
    const source=pcSearchLink(job.source_link);
-   card.innerHTML=`<h2>${esc(job.title)} · ${esc(job.company)}</h2>
-    <p>${esc(job.place_text)} · Posted <time datetime="${esc(job.posted_on)}">${esc(job.posted_on)}</time></p>
-    <p>Found by ${source?`<a href="${esc(source)}" target="_blank" rel="noopener noreferrer">${esc(job.found_by)}</a>`:esc(job.found_by || 'Employer search')}</p>
-    ${job.agent_reason?`<p>Search agent’s reason: ${esc(job.agent_reason)}</p>`:''}
-    ${job.fit_check?`<p><strong>${esc(REVIEW_FIT_LABELS[job.fit_check])}</strong>${job.fit_check==='not_checked'?'':' · '+esc(job.fit_reason)}</p>`:''}
-    ${job.date_note?`<p>${esc(job.date_note)}</p>`:''}
-    ${job.repost_note?`<p>${esc(job.repost_note)}</p>`:''}
+   const heading='review-job-'+index;
+   // "Passed" only means the search's own checks; the API gives no per-check verdict.
+   const [tone,state,stateNote]=job.pending_yes
+    ?['a','Save not finished','Adding this job was started but not completed. Finish adding it; no second entry is created.']
+    :job.date_confirmed===false?['a','Needs review',(job.date_note||'Date not confirmed by employer')+'. Check the posting before adding it.']
+    :['g','Passed search checks',''];
+   card.innerHTML=`<div class="review-head"><h2 id="${heading}">${esc(job.title)} · ${esc(job.company)}</h2>
+     <span class="chip ${tone}">${state}</span></div>
+    <p>${esc(job.place_text || 'Location not stated')} · Posted <time datetime="${esc(job.posted_on)}">${esc(job.posted_on)}</time></p>
+    ${stateNote?`<p class="review-state-note">${esc(stateNote)}</p>`:''}
+    <ul class="review-why" aria-label="Why this job is here">
+     <li>Found by ${source?`<a href="${esc(source)}" target="_blank" rel="noopener noreferrer">${esc(job.found_by || 'Employer search')}</a>`:esc(job.found_by || 'Employer search')}; the title matches a role in your profile.</li>
+     ${job.agent_reason?`<li>Search agent’s reason: ${esc(job.agent_reason)}</li>`:''}
+     ${job.fit_check?`<li>Fit check: <strong>${esc(REVIEW_FIT_LABELS[job.fit_check])}</strong>${job.fit_check==='not_checked'?'':' · '+esc(job.fit_reason)}</li>`:''}
+     ${job.repost_note?`<li>${esc(job.repost_note)}</li>`:''}
+    </ul>
     ${link?`<p><a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Open posting <span class="sr">(opens a new tab)</span></a></p>`:''}
-    <label><input type="checkbox" class="review-check"> Check ${esc(job.title)} for a bulk answer</label>
+    <label class="review-select"><input type="checkbox" class="review-check"> Select<span class="sr"> ${esc(job.title)} at ${esc(job.company)} for a bulk action</span></label>
     <form class="review-actions">
-     <label>Note with No (optional) <input class="inp" name="reason" maxlength="500"></label>
-     <button class="btn ghost" type="submit" value="yes">${job.pending_yes?'Finish saving Yes':'Yes'}</button>
-     <button class="btn ghost" type="submit" value="no" ${job.pending_yes?'disabled':''}>No</button>
-    </form>`;
+     <label>Note if you skip (optional) <input class="inp" name="reason" maxlength="500"></label>
+     <button class="btn" type="submit" value="yes" aria-describedby="${heading}">${job.pending_yes?'Finish adding':'Add to tracker'}</button>
+     <button class="btn ghost" type="submit" value="no" aria-describedby="${heading}" ${job.pending_yes?'disabled':''}>Skip</button>
+    </form>
+    <p class="review-result" tabindex="-1" hidden></p>`;
    card.querySelector('.review-check').value=job.identity;
    const form=card.querySelector('form');
+   // Enter in the note must not pick an answer for the owner.
+   form.elements.reason.onkeydown=event=>{if(event.key==='Enter')event.preventDefault()};
    form.onsubmit=event=>{
     event.preventDefault();
     if(!event.submitter)return;
@@ -352,6 +418,13 @@ async function pcReviewRefresh(message=''){
     pcReviewSave('answer',{choice,identities:[job.identity],reason:choice==='no'?form.elements.reason.value.trim():''});
    };
    jobs.append(card);
+  }
+  pcReviewCount(message);
+  if(!data.jobs.length){
+   const empty=document.createElement('p');
+   empty.className='mut';
+   empty.textContent='Nothing to review right now. New matches appear here after a search.';
+   jobs.append(empty);
   }
   const dropped=data.filtered_out||[];
   filtered.querySelector('summary').textContent=`Filtered out (${dropped.length})`;
@@ -393,14 +466,23 @@ async function pcReviewRefresh(message=''){
    card.append(heading,reason,actions);
    suggestions.append(card);
   }
- }catch(error){filtered.hidden=true;filteredJobs.replaceChildren();status.textContent=error.message}
+ }catch(error){
+  filtered.hidden=true;filteredJobs.replaceChildren();bulk.hidden=true;filters.hidden=true;
+  status.textContent='Couldn’t load the review list. '+error.message;
+  const retry=document.createElement('button');
+  retry.type='button';
+  retry.className='btn ghost';
+  retry.textContent='Try again';
+  retry.onclick=()=>pcReviewRefresh();
+  jobs.replaceChildren(retry);
+ }finally{jobs.removeAttribute('aria-busy')}
 }
 
 $('#to-review-bulk').addEventListener('click',event=>{
  const choice=event.target.closest('[data-review-bulk]')?.dataset.reviewBulk;
  if(!choice)return;
  const identities=Array.from(document.querySelectorAll('.review-check:checked'),input=>input.value);
- if(!identities.length){$('#to-review-status').textContent='Check at least one job first.';return}
+ if(!identities.length){$('#to-review-status').textContent='Select at least one job first.';return}
  pcReviewSave('answer',{choice,identities,reason:choice==='no'?$('#to-review-note').value.trim():''});
 });
 

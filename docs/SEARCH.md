@@ -55,7 +55,7 @@ Point `JOB_SEARCH_HQ_DATA` at a test data folder containing a profile and a migr
 python -I tools/hq-dashboard/ai_shadow.py --replay --days 14
 ```
 
-Omit `--days` to consider all active rows. The 14-day filter still applies. Replay reads the saved tracker data, ignores the already-on-tracker rule, uses saved posting status where available and writes only to the review queue. A Yes on an existing tracker row reuses it. No records a skip. Replay makes no network or AI calls.
+Omit `--days` to consider all active rows. The 14-day filter still applies. Replay reads the saved tracker data, ignores the already-on-tracker rule, uses saved posting status where available and writes only to the review queue. Adding a job that is already a tracker row reuses that row. Skip records a skip. Replay makes no network or AI calls.
 
 A removed or archived job may return once when the employer publishes a new posting. To record a removal separately, use the original link and removal date.
 
