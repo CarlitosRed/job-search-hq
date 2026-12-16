@@ -293,10 +293,10 @@ function pcReviewResolve(identities,choice){
   card.querySelector('.review-state-note')?.remove();
   const chip=card.querySelector('.chip');
   chip.className=choice==='yes'?'chip g':'chip';
-  chip.textContent=choice==='yes'?'In tracker':'Not tracked';
+  chip.textContent=choice==='yes'?'In tracker':'Skipped';
   const result=card.querySelector('.review-result');
   result.textContent=choice==='yes'?'In your tracker.':
-   'Skipped. Not added to your tracker, and it won’t be listed for review again.';
+   'Skipped. Skipping adds nothing to your tracker, and it won’t be listed for review again.';
   result.hidden=false;
   first=first||result;
  }
@@ -384,17 +384,17 @@ async function pcReviewRefresh(message=''){
    const link=pcSearchLink(job.link);
    const source=pcSearchLink(job.source_link);
    const heading='review-job-'+index;
-   // "Passed" only means the search's own checks; the API gives no per-check verdict.
+   // The list carries no eligibility verdict, so no card may claim one.
    const [tone,state,stateNote]=job.pending_yes
-    ?['a','Save not finished','Adding this job was started but not completed. Finish adding it; no second entry is created.']
-    :job.date_confirmed===false?['a','Needs review',(job.date_note||'Date not confirmed by employer')+'. Check the posting before adding it.']
-    :['g','Passed search checks',''];
+    ?['a','Save not finished','Adding this job was started but not completed. It may already be in your tracker. Finish adding it; no second entry is created.']
+    :job.date_confirmed===false?['a','Needs review',(job.date_note||'Date not confirmed by employer')+'.']
+    :['','Eligibility not confirmed',''];
    card.innerHTML=`<div class="review-head"><h2 id="${heading}">${esc(job.title)} · ${esc(job.company)}</h2>
      <span class="chip ${tone}">${state}</span></div>
     <p>${esc(job.place_text || 'Location not stated')} · Posted <time datetime="${esc(job.posted_on)}">${esc(job.posted_on)}</time></p>
-    ${stateNote?`<p class="review-state-note">${esc(stateNote)}</p>`:''}
+    <p class="review-state-note ${tone}">${esc((stateNote?stateNote+' ':'')+'Check location and work authorization in the posting.')}</p>
     <ul class="review-why" aria-label="Why this job is here">
-     <li>Found by ${source?`<a href="${esc(source)}" target="_blank" rel="noopener noreferrer">${esc(job.found_by || 'Employer search')}</a>`:esc(job.found_by || 'Employer search')}; the title matches a role in your profile.</li>
+     <li>Found by ${source?`<a href="${esc(source)}" target="_blank" rel="noopener noreferrer">${esc(job.found_by || 'Employer search')}</a>`:esc(job.found_by || 'Employer search')}${job.pending_yes?'.':'; the title matches a role in your profile.'}</li>
      ${job.agent_reason?`<li>Search agent’s reason: ${esc(job.agent_reason)}</li>`:''}
      ${job.fit_check?`<li>Fit check: <strong>${esc(REVIEW_FIT_LABELS[job.fit_check])}</strong>${job.fit_check==='not_checked'?'':' · '+esc(job.fit_reason)}</li>`:''}
      ${job.repost_note?`<li>${esc(job.repost_note)}</li>`:''}

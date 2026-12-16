@@ -38,7 +38,7 @@
 .review-posting p{margin:6px 0}
 .review-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .review-head h2{margin:0;min-width:0}
-.review-state-note{color:var(--amber-ink)}
+.review-state-note.a{color:var(--amber-ink)}
 .review-why{margin:8px 0;padding-left:18px;color:var(--ink2);max-width:80ch}
 .review-select{display:inline-flex;align-items:center;gap:8px;min-height:44px}
 .review-result{font-weight:600}

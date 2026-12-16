@@ -2587,6 +2587,44 @@ class IntegrationSQLite(Integration):
             expect(notes).to_have_value(re.compile(r'Owner note: confirm the schedule\.'))
             browser.close()
 
+    def test_review_cards_claim_no_more_than_the_list_says_browser(self):
+        """CHQ-109: the list has no location verdict, so a card must not say the job passed or is untracked."""
+        from playwright.sync_api import expect, sync_playwright
+
+        # A job let in on a relocation offer, with its place still unclear, looks exactly like the plain row.
+        rows = [dict(identity=name, title=name, company='Example Company', link='https://example.com/' + name,
+                     place_text='Elsewhereland', posted_on='2026-01-05', found_by='Employer website',
+                     repost_note='', source_link='', pending_yes=False)
+                for name in ('Plain', 'Undated', 'Pending')]
+        rows[1].update(date_confirmed=False, date_note='Date not confirmed by employer')
+        rows[2]['pending_yes'] = True
+        self.serve_tls()
+        with sync_playwright() as p:
+            browser = p.webkit.launch()
+            page = browser.new_page(ignore_https_errors=True)
+            page.route('**/api/to-review', lambda route: route.fulfill(
+                json=dict(jobs=rows, remaining=len(rows), suggestions=[])))
+            page.route('**/api/to-review/answer', lambda route: route.fulfill(json=dict(ok=True, answered=1)))
+            self.browser_login(page)
+            page.locator('#to-review-tab').click()
+            cards = page.locator('#to-review-jobs article')
+            plain, undated, pending = (cards.filter(has_text=name + ' \u00b7') for name in ('Plain', 'Undated', 'Pending'))
+            expect(plain.locator('.chip')).to_have_text('Eligibility not confirmed')
+            expect(undated.locator('.chip')).to_have_text('Needs review')
+            expect(pending.locator('.chip')).to_have_text('Save not finished')
+            for card in (plain, undated, pending):
+                expect(card).to_contain_text('Check location and work authorization in the posting.')
+                expect(card).not_to_contain_text('Passed')
+            expect(plain).to_contain_text('the title matches a role in your profile')
+            expect(pending).not_to_contain_text('the title matches')
+            expect(pending).to_contain_text('It may already be in your tracker.')
+            plain.get_by_role('button', name='Skip').click()
+            expect(plain.locator('.chip')).to_have_text('Skipped')
+            expect(plain.locator('.review-result')).to_contain_text('Skipping adds nothing to your tracker')
+            expect(plain).not_to_contain_text('Not tracked')
+            expect(plain).not_to_contain_text('Not added to your tracker')
+            browser.close()
+
     def test_posting_review_uses_evidence_titles_and_legacy_source_labels_browser(self):
         from playwright.sync_api import expect, sync_playwright
 
