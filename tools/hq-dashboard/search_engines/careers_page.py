@@ -264,7 +264,7 @@ def posting(raw, url, today, languages=(), *, page_date=''):
     return job
 
 
-def read(fetch, urls, today=None, blocked=None, closed=None, *, lead_hosts=(), languages=(), on_posting=None):
+def read(fetch, urls, today=None, blocked=None, closed=None, *, lead_hosts=(), languages=(), on_posting=None, on_gone=None):
     today = today or date.today()
     if closed is None:
         closed = lambda text: posting_text.closed_notice(text, languages)
@@ -293,6 +293,8 @@ def read(fetch, urls, today=None, blocked=None, closed=None, *, lead_hosts=(), l
                                else 'The site requires a bot check or disallows automatic reading.')
             blocked[host(final)] = blocked[domain]
             continue
+        if status in (404, 410) and on_gone is not None:
+            on_gone(link)
         if status != 200 or is_lead(final, lead_hosts):
             continue
         page = Page()

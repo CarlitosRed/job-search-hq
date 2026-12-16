@@ -70,31 +70,31 @@ def classify(code, text, *, title='', languages=(), reply='en'):
                               'La página no permitió confirmar que la oferta estuviera publicada.')
 
 
-def link_status(link, fetch=None, wait=2, deadline=None, *, title='', languages=(), reply='en'):
+def link_status(link, fetch=None, deadline=None, *, title='', languages=(), reply='en', refused=None):
     reason = link_skip_reason(link)
     if reason:
         return 'unclear', reason
     if fetch is None:
         fetch = partial(posting_reader().fetch_status_text, languages=languages)
-    for attempt in range(2):
-        remaining = None if deadline is None else deadline - time.monotonic()
-        if remaining is not None and remaining <= 0:
-            return 'unclear', 'The posting check ran out of time.'
-        try:
-            code, text = fetch(link) if remaining is None else fetch(link, timeout=remaining)
-        except HTTPError as error:
-            code, text = error.code, ''
-        except Exception:
-            if deadline is not None and time.monotonic() >= deadline:
-                return 'unclear', 'The posting check ran out of time.'
-            return 'unclear', 'The posting page could not be read.'
+    host = urlsplit(link).hostname
+    if refused is not None and host in refused:
+        return 'unclear', 'This site blocked an earlier check in this run.'
+    remaining = None if deadline is None else deadline - time.monotonic()
+    if remaining is not None and remaining <= 0:
+        return 'unclear', 'The posting check ran out of time.'
+    try:
+        code, text = fetch(link) if remaining is None else fetch(link, timeout=remaining)
+    except HTTPError as error:
+        code, text = error.code, ''
+    except Exception:
         if deadline is not None and time.monotonic() >= deadline:
             return 'unclear', 'The posting check ran out of time.'
-        if code != 429 or attempt:
-            return classify(code, text, title=title, languages=languages, reply=reply)
-        if deadline is not None and time.monotonic() + wait >= deadline:
-            return 'unclear', 'The posting check ran out of time.'
-        time.sleep(wait)
+        return 'unclear', 'The posting page could not be read.'
+    if refused is not None and code in (401, 403, 429):
+        refused.add(host)
+    if deadline is not None and time.monotonic() >= deadline:
+        return 'unclear', 'The posting check ran out of time.'
+    return classify(code, text, title=title, languages=languages, reply=reply)
 
 
 def link_key(link):
@@ -176,6 +176,7 @@ def recheck(storage, snapshot, today, run_id, link_check, backlog=None, dry_run=
     observed_at = instant(read_at)
     profile = snapshot['metadata']['profile_id']
     db = storage.db
+    refused_hosts = set()
     report = dict(dry_run=dry_run, checked=0, seen=0, missed=0, closed=[], reopened=[],
                   not_checked=[], no_information=[], link_checked=0, errors=[])
     jobs = {r['id']: dict(r) for r in db.execute('SELECT * FROM jobs')}
@@ -317,7 +318,8 @@ def recheck(storage, snapshot, today, run_id, link_check, backlog=None, dry_run=
                     answer = ('unclear', 'Not checked: the time budget was reached.')
                 else:
                     report['link_checked'] += 1
-                    answer = (link_status(link, deadline=deadline, title=lookup[1], languages=languages, reply=reply)
+                    answer = (link_status(link, deadline=deadline, title=lookup[1], languages=languages, reply=reply,
+                                          refused=refused_hosts)
                               if link_check is link_status else link_check(link))
                 results[lookup] = (answer[0], str(answer[1])[:200])
             except Exception as error:

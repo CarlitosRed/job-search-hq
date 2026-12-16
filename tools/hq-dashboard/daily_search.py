@@ -12,6 +12,7 @@ import re
 import sqlite3
 import time
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 
 # Card 03: closing and re-check.
 
@@ -353,7 +354,7 @@ def lane_queries(profile, fields=('titles', 'duties')):
 
 
 def follow_discovery(profile, today, feeds, known_keys, prior_keys, repeat_reason,
-                     fetch, search_fetch, backlog_connect):
+                     fetch, search_fetch, backlog_connect, gone):
     eligible = {}
     discovered = (lead for leads, _, _ in feeds.values() for lead in leads.values())
     for position, lead in enumerate(discovered):
@@ -374,7 +375,7 @@ def follow_discovery(profile, today, feeds, known_keys, prior_keys, repeat_reaso
     groups = {name: [lead for _, _, lead in ordered[name]] for name in sorted(
         ordered, key=lambda name: (*ordered[name][0][:2], -len(ordered[name])))}
     matches, errors = discovery.confirm(profile, today, groups, boards, workable, fetch, search_fetch,
-                                        backlog_connect, job_key)
+                                        backlog_connect, job_key, gone)
     aliases = profile['work_rules'].get('location_aliases', {})
     used = set()
     for leads, _, _ in feeds.values():
@@ -543,17 +544,18 @@ def run(profile, fetch, backlog, today, mark_landed=False, wait=2, *, search_fet
     counts = dict.fromkeys(('fetched', 'candidates', 'excluded', 'too_old', 'backlog_waiting', 'landing'), 0)
     errors, fetched = [], []
 
-    def retry_fetch(method, url, body=None):
-        nonlocal retried
+    refused_hosts = set()
+
+    def guarded_fetch(method, url, body=None):
+        host = urlsplit(url).hostname
+        if host in refused_hosts:
+            raise boards.BoardReadError('blocked access on this host', 403)
         try:
             return fetch(method, url, body)
-        except HTTPError as error:
-            if error.code != 429 or retried:
-                raise
-            error.close()
-            retried = True
-            time.sleep(wait)
-            return fetch(method, url, body)
+        except (HTTPError, boards.BoardReadError) as error:
+            if boards.is_blocked(error):
+                refused_hosts.add(host)
+            raise
 
     countries = profiles.workday_countries(profile)
 
@@ -707,7 +709,6 @@ def run(profile, fetch, backlog, today, mark_landed=False, wait=2, *, search_fet
     for index, rows, worldwide in attempts():
         company = companies[index]
         is_workday = company['provider'] == 'workday'
-        retried = False
         resume_planned = False
         reading = dict(provider=company['provider'], board=company['label'], read='failed',
                        reason='', rows=0, seen=[])
@@ -726,7 +727,7 @@ def run(profile, fetch, backlog, today, mark_landed=False, wait=2, *, search_fet
                                full_read=rows.full_read, elapsed_seconds=rows.elapsed_seconds,
                                skipped_rows=rows.skipped_rows, skipped_details=rows.skipped_details)
             else:
-                rows = boards.board_rows(company, retry_fetch, today=today, home_first=home_first, prefs=prefs)
+                rows = boards.board_rows(company, guarded_fetch, today=today, home_first=home_first, prefs=prefs)
                 reading.update(read='complete', rows=len(rows))
                 if company['provider'] == 'lever' and len(rows) >= 500:
                     reading.update(read='partial', reason=boards.read_reason(
@@ -753,7 +754,9 @@ def run(profile, fetch, backlog, today, mark_landed=False, wait=2, *, search_fet
                         if exclusion_reason(profile, job):
                             counts['excluded'] += 1
                             continue
-                        if raw.get('_details_pending') or raw.get('_details_failed'):
+                        if shadow and raw.get('_details_gone'):
+                            job['open'] = False
+                        elif raw.get('_details_pending') or raw.get('_details_failed'):
                             continue
                         job['workday_country_scope'] = country_key if rows.country_scoped else None
                         job['workday_list_fingerprint'] = raw.get('_list_fingerprint')
@@ -855,9 +858,13 @@ def run(profile, fetch, backlog, today, mark_landed=False, wait=2, *, search_fet
                                           prefs=prefs, day=today, market_turn=market_turn)
         workable_keys = {daily_requisition_key(profile, job) for job in search_jobs
                          if job['open'] is True and not job.get('fact_reason')}
+        gone = []  # Discovered postings their employer has removed or unlisted.
         follow_discovery(profile, today, {source: feeds[source] for source in discovery_sources},
                          set() if shadow else employer_keys | workable_keys, prior_keys, repeat_reason,
-                         fetch, search_fetch, partial(connect, backlog))
+                         fetch, search_fetch, partial(connect, backlog), gone)
+        if shadow:
+            feeds[discovery_sources[0]][0].update(
+                {'closed:' + link: dict(link=link, open=False, withdraw_only=True) for link in gone})
     if shadow:
         if updates or facet_updates:
             with connect(backlog) as db, db:

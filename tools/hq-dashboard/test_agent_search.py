@@ -17,6 +17,7 @@ from tempfile import TemporaryDirectory
 from threading import RLock, Thread
 import time
 import unittest
+from urllib.error import HTTPError
 from unittest.mock import MagicMock, Mock, patch
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -127,6 +128,25 @@ class AgentSearch(unittest.TestCase):
         store.preferences('plan', '')
         self.http.reset_mock()
         return url, pending, values
+
+    def test_a_posting_the_employer_closed_leaves_the_review_list(self):
+        url = 'https://jobs.lever.co/fable-workshop/0f8fad5b-d9cb-469f-a165-70867728950e'
+        job = dict(provider='lever', company=ROW['company'], title=ROW['title'], link=url, open=True,
+                   posting_id=url.rsplit('/', 1)[1], posted_on=DAY.isoformat(), date_source='lever',
+                   place_text='Fableland', remote=False, description='Research work.')
+        shadow.enqueue(self.profile, DAY, self.queue, self.tracker, [('careers_page', '', [job], 1, '')])
+        self.assertEqual(len(shadow.review(self.queue, self.profile['id'], DAY)['jobs']), 1)
+        self.http.return_value = completed([dict(ROW, url=url)])
+
+        def removed(method, address, *args, **kwargs):
+            raise HTTPError(address, 404, 'Not Found', {}, None)
+
+        batches = shadow.engines.find(self.profile, PLAN, DAY, self.queue, self.settings, api=removed,
+                                      page=Mock(return_value=(404, '', '')),
+                                      allowed=shadow.query_guard(self.profile, {}), profile_root=self.root,
+                                      agent_http=self.http, usage=self.usage, run_id='closed')
+        shadow.enqueue(self.profile, DAY, self.queue, self.tracker, batches, run_id='closed')
+        self.assertEqual(shadow.review(self.queue, self.profile['id'], DAY)['jobs'], [])
 
     def test_off_by_default(self):
         self.assertFalse(self.agent.enabled({}))

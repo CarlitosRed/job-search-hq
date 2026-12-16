@@ -366,11 +366,17 @@ def active_filters(db, owner):
 
 
 
+CLOSED_POSTING = 'The employer posting is closed.'
+SOURCE_NOT_SEARCHED = ('This engine is switched off.', 'This source is switched off.',
+                       'This source was not selected.', 'No starting boards are configured for this engine.',
+                       'This source only has remote jobs, which your work modes exclude.')
+
+
 def fact_reason(profile, job, day, *, filters=(), prefs=None):
     if job.get('fact_reason'):
         return job['fact_reason']
     if job.get('open') is False and not job.get('lead'):
-        return 'The employer posting is closed.'
+        return CLOSED_POSTING
     if job.get('lead') or job.get('open') is not True:
         return engines.NOT_CONFIRMED
     if not search.boards.safe_link(job.get('link')):
@@ -503,7 +509,10 @@ def enqueue(profile, day, backlog, tracker, batches, *, run_id=None, replay=Fals
     kept = 0
     # Prefer employer publication dates, then the newest publication.
     batches = list(batches)
-    ordered = sorted(((index, job) for index, (_, _, jobs, _, _) in enumerate(batches) for job in jobs),
+    closed = [job for _, _, jobs, _, _ in batches for job in jobs if job.get('open') is False and not job.get('lead')]
+    # A closure that only names a link has nothing to show; it just withdraws a queued copy.
+    ordered = sorted(((index, job) for index, (_, _, jobs, _, _) in enumerate(batches) for job in jobs
+                      if not job.get('withdraw_only')),
                      key=lambda pair: (pair[1].get('date_confirmed') is not False,
                                        pair[1].get('posted_on') or ''), reverse=True)
     counts = [Counter() for _ in batches]
@@ -547,6 +556,8 @@ def enqueue(profile, day, backlog, tracker, batches, *, run_id=None, replay=Fals
             else:
                 available[index] += 1
                 kept += 1
+        if closed:
+            withdraw_closed(db, owner, closed)
         db.execute("""INSERT INTO review_latest_run VALUES (?,?)
                       ON CONFLICT(profile_id) DO UPDATE SET run_id=excluded.run_id""", (owner, run_id))
         if not replay:
@@ -556,6 +567,57 @@ def enqueue(profile, day, backlog, tracker, batches, *, run_id=None, replay=Fals
                     (owner, day.isoformat(), source, json.dumps([run_id, query]), total, available[index],
                      reason, json.dumps(counts[index]), run_id))
     return kept
+
+
+def withdraw_closed(db, owner, closed):
+    """Take unanswered queued copies off the list once the employer confirms the posting closed."""
+    def refs(job):
+        link = str(job.get('link') or '').split('#', 1)[0]
+        posting = (job.get('provider'), str(job.get('posting_id') or ''), str(job.get('company') or '').casefold())
+        return {ref for ref in (link, posting if posting[1] else None) if ref}
+
+    gone = set().union(*map(refs, closed))
+    for identity, body in db.execute("""SELECT identity,body FROM review_items
+            WHERE profile_id=? AND answer_id IS NULL AND pending_yes=0""", (owner,)).fetchall():
+        job = json.loads(body)
+        if gone & refs(job):
+            job['open'] = False
+            db.execute('UPDATE review_items SET body=?,filter_reason=? WHERE profile_id=? AND identity=?',
+                       (json.dumps(job), CLOSED_POSTING, owner, identity))
+
+
+def source_health(rows, profile=None):
+    """Tell the owner which sources were quiet, blocked or unavailable in the latest search."""
+    names = {board['board']: board['label'] for board in (profile or {}).get('search', {}).get('companies', [])}
+    rows = [(source, json.loads(query)[1], total or 0, reason or '') for source, query, total, reason in rows]
+    # The careers-page summary repeats what its per-host rows already say.
+    repeated = {reason for source, token, _, reason in rows if source == 'careers_page' and token}
+    # A blocked board already names its provider; its host row would count the block twice.
+    refused = {reason.split()[0].casefold() for source, _, _, reason in rows
+               if source != 'careers_page' and re.search(r'HTTP (401|403|429)\b', reason)}
+    sources = []
+    for source, token, total, reason in rows:
+        if source == 'agent_search' or reason in SOURCE_NOT_SEARCHED:
+            continue
+        if source == 'careers_page' and any(provider in token.casefold() for provider in refused):
+            continue
+        if source == 'careers_page' and not token and reason:
+            for text in (*repeated, *SOURCE_NOT_SEARCHED):
+                reason = reason.replace(text, '')
+            reason = reason.strip()
+            if not reason and not total:
+                continue
+        if re.search(r'HTTP (401|403|429)\b|blocked|asked us to slow down|CAPTCHA|bot check|sign-in', reason, re.I):
+            state = 'blocked'
+        elif re.search(r'HTTP 5\d\d\b|temporarily unavailable|timed out|could not be reached', reason, re.I):
+            state = 'unavailable'
+        elif reason:
+            state = 'incomplete'
+        else:
+            state = 'ok' if total else 'quiet'
+        label = names.get(token) or token or source.replace('_', ' ').title()
+        sources.append(dict(source=label, state=state, found=total, reason=reason))
+    return sources
 
 
 def review(backlog, owner, day=None, profile=None):
@@ -594,6 +656,9 @@ def review(backlog, owner, day=None, profile=None):
         status = db.execute("""SELECT reason FROM search_runs WHERE profile_id=? AND source='agent_search'
                               AND run_id=(SELECT run_id FROM review_latest_run WHERE profile_id=?)""",
                             (owner, owner)).fetchone()
+        sources = source_health(db.execute("""SELECT source,query,total,reason FROM search_runs
+                WHERE profile_id=?1 AND run_id=(SELECT run_id FROM review_latest_run WHERE profile_id=?1)
+                ORDER BY rowid""", (owner,)).fetchall(), profile)
         for body, reason in db.execute("""SELECT body,reason FROM review_hidden
                 WHERE profile_id=?1 AND source!='agent_search' AND json_extract(body,'$.fit_check') IS NOT 'out_of_reach'
                 AND run_id=COALESCE(
@@ -608,6 +673,8 @@ def review(backlog, owner, day=None, profile=None):
         result['filtered_out'] = filtered_out
     if status and status[0]:
         result['agent_status'] = status[0]
+    if sources:
+        result['sources'] = sources
     return result
 
 

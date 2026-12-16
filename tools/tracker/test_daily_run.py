@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+from urllib.error import HTTPError
 
 import openpyxl
 
@@ -440,6 +441,19 @@ class ReviewFixes(Base):
         self.assertEqual(again['run_id'], first['run_id'])
         self.assertTrue(fetch.calls, 'a failed search is never reused')
         self.assertEqual(again['status'], 'done')
+
+    def test_a_blocked_board_is_named_on_the_status_line(self):
+        fake, hits = fixtures.FakeBoards(), []
+
+        def fetch(method, url, body=None):
+            if 'demoai' in url:
+                hits.append(url)
+                raise HTTPError(url, 429, 'Too Many Requests', {}, None)
+            return fake(method, url, body)
+        self.run_daily(fetch=fetch)
+        message = self.dr.status(self.record, datetime(2026, 3, 10, 7, 0))['message']
+        self.assertIn('Blocked, and not retried: Demo AI', message)
+        self.assertEqual(len(hits), 1)
 
     def test_never_run_stays_never_after_the_slot(self):
         state = self.dr.status(self.record, datetime(2026, 3, 10, 12, 0))

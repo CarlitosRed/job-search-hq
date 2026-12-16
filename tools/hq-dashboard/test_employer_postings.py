@@ -201,24 +201,14 @@ class ReadPosting(unittest.TestCase):
             with self.subTest(error=type(error).__name__):
                 self.assertEqual(self.read(LEVER, Api({LEVER_API: error}))['state'], 'unread')
 
-    def test_rate_limit_waits_as_asked_and_retries_once(self):
+    def test_rate_limit_is_never_retried(self):
         api = Api({WORKDAY_API: [http_error(WORKDAY_API, 429, '3'), fixture('workday_posting.json')]})
         result = self.read(WORKDAY, api)
-        self.assertEqual(result['state'], 'open')
-        self.wait.assert_called_once_with(3.0)
-        self.assertEqual(len(api.calls), 2)
-
-    def test_second_rate_limit_or_long_wait_leaves_it_unread(self):
-        api = Api({WORKDAY_API: [http_error(WORKDAY_API, 429, '1'), http_error(WORKDAY_API, 429, '1')]})
-        result = self.read(WORKDAY, api)
-        self.assertEqual((result['state'], result['status']), ('unread', 429))
+        self.assertEqual((result['state'], result['status'], len(api.calls)), ('unread', 429, 1))
         self.assertIn('slow down', result['reason'])
-        self.assertEqual(len(api.calls), 2)
-        self.wait.reset_mock()
-        api = Api({WORKDAY_API: http_error(WORKDAY_API, 429, '3600')})
-        result = self.read(WORKDAY, api)
-        self.assertEqual((result['state'], len(api.calls)), ('unread', 1))
         self.wait.assert_not_called()
+
+
 
     def test_timeout_is_retried_once(self):
         for error in (TimeoutError('slow'), URLError(TimeoutError('slow'))):
@@ -312,7 +302,7 @@ class AgentLinks(unittest.TestCase):
         return 200, 'text/html', '<html><body>Open roles</body></html>', 'https://apply.workable.com/example/?not_found=true'
 
     def test_links_whose_pages_fail_are_confirmed_from_the_employer_api(self):
-        api = Api(dict(answers(), **{WORKDAY_API: [http_error(WORKDAY_API, 429, '1'), fixture('workday_posting.json')],
+        api = Api(dict(answers(), **{WORKDAY_API: fixture('workday_posting.json'),
                                      LEVER_API: [TimeoutError('slow'), fixture('lever_posting.json')]}))
         page = Mock(side_effect=self.unreadable_pages)
         _, (_, _, jobs, _, _) = self.search([WORKDAY, ASHBY, LEVER, WORKABLE], api, page)
@@ -336,14 +326,15 @@ class AgentLinks(unittest.TestCase):
         self.assertIn(WORKDAY_API_2, api.calls)
         self.assertNotIn(WORKDAY_HOST, [row[1] for row in batches if row[0] == 'careers_page'])
 
-    def test_rate_limit_does_not_block_the_host_for_other_postings(self):
+    def test_rate_limit_blocks_the_host_without_a_page_fallback(self):
         api = Api(dict(answers(), **{WORKDAY_API: http_error(WORKDAY_API, 429, '1'),
                                      WORKDAY_API_2: fixture('workday_posting.json')}))
-        batches, (_, _, jobs, _, _) = self.search([WORKDAY, WORKDAY_2], api, Mock(return_value=(404, '', '')))
-        self.assertEqual(api.calls.count(WORKDAY_API), 2)
-        self.assertIn(WORKDAY_API_2, api.calls)
-        self.assertEqual([job['provider'] for job in jobs if job.get('open')], ['workday'])
-        self.assertNotIn(WORKDAY_HOST, [row[1] for row in batches if row[0] == 'careers_page'])
+        page = Mock(return_value=(404, '', ''))
+        batches, _ = self.search([WORKDAY, WORKDAY_2], api, page)
+        self.assertEqual(api.calls.count(WORKDAY_API), 1)
+        self.assertNotIn(WORKDAY_API_2, api.calls)
+        self.assertNotIn(WORKDAY, [call.args[0] for call in page.call_args_list])
+        self.assertIn(WORKDAY_HOST, [row[1] for row in batches if row[0] == 'careers_page'])
 
     def test_each_posting_is_listed_once(self):
         api = Api(answers())

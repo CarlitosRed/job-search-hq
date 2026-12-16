@@ -450,7 +450,7 @@ class SearchGaps(TestCase):
         settings = self.settings('workday')
         queue = self.root / (runner + '.sqlite3')
         with patch.object(engines.search.preferences.UserPrefs, 'transport', return_value=(0, 24, 12)):
-            for i in range(8):
+            for i in range(14):
                 # Both runners can continue even when several segments run on the same date.
                 day = DAY + timedelta(days=i // 2)
                 if runner == 'legacy':
@@ -469,7 +469,8 @@ class SearchGaps(TestCase):
                     self.assertIn('continues next run', board['reason'])
                 if board['read'] == 'complete':
                     break
-        partial_runs = 7 if runner == 'review' else 6
+        # Each rate limit now ends that run, so the read needs more runs than when it was retried.
+        partial_runs = 8
         self.assertEqual(states, ['partial'] * partial_runs + ['complete'])
         self.assertEqual(len(seen), 3200)
         self.assertEqual(set(seen.values()), {1})

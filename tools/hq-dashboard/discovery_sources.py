@@ -165,16 +165,12 @@ def read(source, profile, queries, countries, boards, fetch, backlog_connect, *,
             if url not in jobicy_pages:
                 raise LimitReached()
             return jobicy_pages[url]
-        for attempt in range(2):
-            budget.reserve(url)
-            try:
-                payload = fetch('GET', url, deadline=budget.deadline)
-                if is_jobicy and jobicy_pages is not None:
-                    jobicy_pages[url] = payload
-                return payload
-            except HTTPError as error:
-                if error.code != 429:
-                    raise
+        budget.reserve(url)
+        try:
+            payload = fetch('GET', url, deadline=budget.deadline)
+        except HTTPError as error:
+            if error.code == 429:
+                # Not retried; this only holds back the next run.
                 delay = boards.retry_after(error.headers.get('Retry-After')) if error.headers else None
                 budget.defer(url, 2 if delay is None else delay)
                 if is_jobicy:
@@ -182,9 +178,10 @@ def read(source, profile, queries, countries, boards, fetch, backlog_connect, *,
                     with backlog_connect() as db, db:
                         db.execute('UPDATE jobicy_pass SET next_pass=max(next_pass,?) WHERE id=1',
                                    (time.time() + remaining,))
-                if attempt or not budget.remaining or budget.ready[urlsplit(url).hostname] >= budget.deadline:
-                    raise
-                error.close()
+            raise
+        if is_jobicy and jobicy_pages is not None:
+            jobicy_pages[url] = payload
+        return payload
 
     def problem(error, run=None):
         failure = boards.board_failure(error)
@@ -334,7 +331,7 @@ def employer_job(result):
                 **({'work_mode': result['work_mode']} if result.get('work_mode') else {}))
 
 
-def confirm(profile, today, groups, boards, workable, fetch, fetch_workable, backlog_connect, job_key):
+def confirm(profile, today, groups, boards, workable, fetch, fetch_workable, backlog_connect, job_key, gone):
     """Resolve employer copies and return transient misses by company."""
     if not groups:
         return {}, {}
@@ -401,6 +398,7 @@ def confirm(profile, today, groups, boards, workable, fetch, fetch_workable, bac
                     if error.code not in (404, 410):
                         raise
                     error.close()
+                    gone.append(job['link'])
                     continue
                 # Require the title and company evidence from the detail itself.
                 job.update(company='', title='')
@@ -424,7 +422,10 @@ def confirm(profile, today, groups, boards, workable, fetch, fetch_workable, bac
         found = {}
         for raw in rows:
             result = boards.normalize(board, raw, day, languages=prefs.search['posting_languages'])
-            if result is None or raw.get('isListed') is False:
+            if result is None:
+                continue
+            if raw.get('isListed') is False:
+                gone.append(result['link'])
                 continue
             result['description'] = result['description'] or boards.clean_text(
                 raw.get('descriptionHtml') or raw.get('description'), 20000)

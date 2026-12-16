@@ -80,17 +80,18 @@ class Reads(Base):
         self.assertEqual(lever['read'], 'partial')
         self.assertIn('500', lever['reason'])
 
-    def test_429_is_retried_once(self):
+    def test_429_is_reported_blocked_and_not_retried(self):
         fake, hits = fx.FakeBoards(), []
 
         def fetch(method, url, body=None):
             if 'demoai' in url:
                 hits.append(url)
-                if len(hits) == 1:
-                    raise too_many(url)
+                raise too_many(url)
             return fake(method, url, body)
-        self.assertEqual(self.by_board(self.search(fetch=fetch))['Demo AI']['read'], 'complete')
-        self.assertEqual(len(hits), 2)
+        board = self.by_board(self.search(fetch=fetch))['Demo AI']
+        self.assertEqual((board['read'], board['http_status']), ('failed', 429))
+        self.assertIn('HTTP 429', board['reason'])
+        self.assertEqual(len(hits), 1)
 
     def test_429_twice_fails_that_board_only(self):
         fake = fx.FakeBoards()
@@ -442,19 +443,22 @@ class WorkdayReads(Base):
                 self.assertEqual(result['metadata']['counts']['candidates'], 0)
                 self.assertEqual(sum(offset is None for _, offset in self.calls), 1)
 
-    def test_429_uses_retry_after_seconds(self):
+    def test_429_with_retry_after_is_not_retried_in_this_run(self):
         self.failures[20] = [(429, {'Retry-After': '7'})]
-        self.assertEqual(self.run_search()['boards'][0]['read'], 'complete')
-        self.assertEqual(self.offsets(), [0, 20, 20, 40])
-        self.assertEqual(self.waits[:3], [1.5, 7, 1.5])
+        result = self.run_search()
+        read = result['boards'][0]
+        self.assertEqual((read['read'], read['http_status']), ('partial', 429))
+        self.assertEqual(self.offsets(), [0, 20])
+        self.assertNotIn(7, self.waits)
+        self.assertIn('asked us to slow down', read['reason'])
 
     def test_429_without_header_backs_off_and_keeps_rows(self):
         self.enrich_first_page_yesterday()
-        self.failures[20] = [(429, {})] * 4
+        self.failures[20] = [(429, {})]
         result = self.run_search()
         read = result['boards'][0]
-        self.assertEqual(self.offsets(), [0, 20, 20, 20, 20])
-        self.assertEqual(self.waits[:4], [1.5, 30, 60, 120])
+        self.assertEqual(self.offsets(), [0, 20])
+        self.assertNotIn(30, self.waits)
         self.assertEqual((read['read'], read['rows']), ('partial', 20))
         self.assertEqual(self.saved_offsets(), (0, 20))
         self.assertNotIn('next_offset', read)
@@ -475,14 +479,14 @@ class WorkdayReads(Base):
     def test_board_budget_stops_before_wait_and_uses_configured_page_pause(self):
         self.enrich_first_page_yesterday()
         self.profile['search'].update(workday_page_pause_seconds=2.5, workday_board_budget_seconds=3)
-        self.failures[20] = [(429, {'Retry-After': '60'})]
+        self.failures[20] = [(503, {'Retry-After': '60'})]
         read = self.run_search()['boards'][0]
         self.assertEqual(self.offsets(), [0, 20])
         self.assertEqual(self.waits[:1], [2.5])
         self.assertNotIn(60, self.waits)
         self.assertEqual(self.saved_offsets(), (0, 20))
         self.assertIn('board time budget', read['reason'])
-        self.assertIn('HTTP 429', read['reason'])
+        self.assertIn('HTTP 503', read['reason'])
 
     def test_run_budget_defers_other_workday_boards_and_rotates_next_day(self):
         first, second = self.country_boards()
@@ -509,7 +513,7 @@ class WorkdayReads(Base):
 
     def test_next_day_resumes_then_starts_fresh_without_relanding(self):
         self.enrich_first_page_yesterday()
-        self.failures[20] = [(429, {})] * 4
+        self.failures[20] = [(429, {})]
         first = self.run_search(mark_landed=True)
         landed = {job['posting_id'] for job in first['landing']}
         self.assertTrue(landed)
@@ -563,15 +567,14 @@ class WorkdayReads(Base):
         probe = '/wday/cxs/bigex/Careers' + self.listings[39]['externalPath']
         self.details[probe] = {'startDate': (fx.TODAY - timedelta(days=53)).isoformat()}
         self.enrich_first_page_yesterday()
-        self.failures[20] = [(429, {})] * 4
+        self.failures[20] = [(429, {})]
         self.run_search()
         self.calls.clear()
         self.waits.clear()
-        self.failures[None] = [(429, {'Retry-After': '7'})]
         read = self.run_search(fx.TODAY + timedelta(days=1))['boards'][0]
         self.assertEqual(self.offsets(), [0, 20])
-        self.assertEqual([path for path, offset in self.calls if offset is None], [probe, probe])
-        self.assertEqual(self.waits, [1.5, 7])
+        self.assertEqual([path for path, offset in self.calls if offset is None], [probe])
+        self.assertEqual(self.waits, [1.5])
         self.assertEqual(read['read'], 'complete')
         self.assertFalse(read['full_read'])
         self.assertEqual([row[0] for row in read['seen']], [f'R{n}' for n in range(20, 40)])
@@ -645,7 +648,7 @@ class WorkdayReads(Base):
 
     def test_same_day_rerun_continues_from_the_saved_cursor(self):
         self.enrich_first_page_yesterday()
-        self.failures[20] = [(429, {})] * 4
+        self.failures[20] = [(429, {})]
         self.run_search()
         self.calls.clear()
         resumed = self.run_search()['boards'][0]
@@ -1024,7 +1027,7 @@ class WorkdayReads(Base):
         self.profile['work_rules']['home_country'] = 'France'
         self.facets[first] = [{'facetParameter': 'locationMainGroup', 'values': [
             self.facet('locations', ('Paris, France', 'home-city'))]}]
-        self.failures[first] = [(429, {})] * 4
+        self.failures[first] = [(429, {})]
         result = self.run_search()
         self.assertEqual(result['boards'][0]['read'], 'partial')
         self.assertTrue(all(not request[1] for request in self.requests))
@@ -1081,7 +1084,7 @@ class WorkdayReads(Base):
             self.facet('locations', ('Paris, France', 'home-city'))]}]
         self.filtered[first] = [dict(fx.WorkdayHomeFirst.listing(n, 'France'), title='Example Clerk')
                                 for n in range(41)]
-        self.failures[20] = [(429, {})] * 4
+        self.failures[20] = [(429, {})]
         result = self.run_search()
         self.assertTrue(result['boards'][0]['full_read'])
         self.assertEqual(result['boards'][0]['city']['read'], 'partial')
@@ -1118,7 +1121,7 @@ class WorkdayReads(Base):
         self.facets[first] = facet('old-city')
         self.filtered[first] = [dict(fx.WorkdayHomeFirst.listing(n, 'France'), title='Example Clerk')
                                 for n in range(41)]
-        self.failures[20] = [(429, {})] * 4
+        self.failures[20] = [(429, {})]
         self.run_search()
         self.facets[first] = facet('new-city')
         self.requests.clear()
@@ -1136,21 +1139,16 @@ class WorkdayReads(Base):
         self.assertEqual(read['worldwide']['read'], 'failed')
         self.assertEqual(result['source_errors'], [])
 
-    def test_429_keeps_each_tenants_cooldown_independent(self):
+    def test_429_ends_that_host_for_the_run_and_leaves_the_others(self):
         first, second = self.country_boards()
-        self.failures[first] = [(429, {}), (200, {}), (200, {}), (429, {})]
-        self.failures[second] = [(429, {}), (200, {}), (200, {})]
-        self.run_search()
-        self.assertEqual([(path, at) for path, _, _, at in self.requests], [
-            (first, 0), (second, 0), (first, 30), (first, 30),
-            (second, 30), (second, 30), (first, 30), (second, 30), (first, 60)])
+        self.failures[first] = [(429, {'Retry-After': '0'})]
+        result = self.run_search()
+        paths = [path for path, _, _, _ in self.requests]
+        self.assertEqual(paths.count(first), 1, paths)
+        self.assertGreater(paths.count(second), 0)
+        self.assertEqual([board['read'] for board in result['boards']], ['partial', 'complete'])
 
-    def test_retry_after_delays_that_host_without_delaying_the_other(self):
-        first, second = self.country_boards()
-        self.failures[first] = [(429, {'Retry-After': '50'})]
-        self.run_search()
-        self.assertEqual([(path, at) for path, _, _, at in self.requests[:4]], [
-            (first, 0), (second, 0), (second, 0), (first, 50)])
+
 
     def test_cooldown_does_not_stop_the_other_tenants_worldwide_pass(self):
         first, second = self.country_boards()
