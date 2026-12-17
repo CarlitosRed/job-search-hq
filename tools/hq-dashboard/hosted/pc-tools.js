@@ -283,7 +283,7 @@ function pcReviewCount(message=''){
 }
 
 /* Keep an answered job where it was, with its outcome in place of the actions. */
-function pcReviewResolve(identities,choice){
+function pcReviewResolve(identities,choice,note=''){
  let first=null;
  for(const card of $('#to-review-jobs').querySelectorAll('article')){
   if(!identities.includes(card.dataset.identity))continue;
@@ -300,11 +300,11 @@ function pcReviewResolve(identities,choice){
   result.hidden=false;
   first=first||result;
  }
- pcReviewCount(identities.length===1?'1 answer saved.':identities.length+' answers saved.');
+ pcReviewCount((identities.length===1?'1 answer saved.':identities.length+' answers saved.')+note);
  first?.focus();
 }
 
-async function pcReviewSave(path,payload){
+async function pcReviewSave(path,payload,note=''){
  const status=$('#to-review-status'),section=$('#v-to-review');
  const disabled=Array.from(section.querySelectorAll('button:not([disabled])'));
  disabled.forEach(button=>button.disabled=true);
@@ -331,11 +331,11 @@ async function pcReviewSave(path,payload){
    await pcReviewRefresh(path==='restore'?'Job restored to review.':'Filter choice saved.');
    focusStatus();
   }else if(result.answered===payload.identities.length){
-   pcReviewResolve(payload.identities,payload.choice);
+   pcReviewResolve(payload.identities,payload.choice,note);
   }else{
    // Another tab or an earlier try answered some of these, possibly differently.
-   await redraw(result.answered?`${result.answered} of ${payload.identities.length} answers saved; the rest were already answered.`:
-    'Already answered earlier. Nothing changed.');
+   await redraw((result.answered?`${result.answered} of ${payload.identities.length} answers saved; the rest were already answered.`:
+    'Already answered earlier. Nothing changed.')+note);
   }
  }catch(error){
   disabled.forEach(button=>button.disabled=false);
@@ -381,6 +381,7 @@ async function pcReviewRefresh(message=''){
    const card=document.createElement('article');
    card.className='review-posting';
    card.dataset.identity=job.identity;
+   if(job.pending_yes)card.dataset.pending='';
    const link=pcSearchLink(job.link);
    const source=pcSearchLink(job.source_link);
    const heading='review-job-'+index;
@@ -473,7 +474,13 @@ async function pcReviewRefresh(message=''){
   retry.type='button';
   retry.className='btn ghost';
   retry.textContent='Try again';
-  retry.onclick=()=>pcReviewRefresh();
+  // The redraw removes the focused button, so put focus somewhere useful.
+  retry.onclick=async()=>{
+   await pcReviewRefresh();
+   if(document.activeElement!==document.body)return;
+   const again=jobs.querySelector(':scope > button');
+   if(again)again.focus();else{status.tabIndex=-1;status.focus()}
+  };
   jobs.replaceChildren(retry);
  }finally{jobs.removeAttribute('aria-busy')}
 }
@@ -481,9 +488,18 @@ async function pcReviewRefresh(message=''){
 $('#to-review-bulk').addEventListener('click',event=>{
  const choice=event.target.closest('[data-review-bulk]')?.dataset.reviewBulk;
  if(!choice)return;
- const identities=Array.from(document.querySelectorAll('.review-check:checked'),input=>input.value);
+ let identities=Array.from(document.querySelectorAll('.review-check:checked'),input=>input.value);
  if(!identities.length){$('#to-review-status').textContent='Select at least one job first.';return}
- pcReviewSave('answer',{choice,identities,reason:choice==='no'?$('#to-review-note').value.trim():''});
+ // The server rejects a whole skip that includes a started Add, so leave those out and say so.
+ let note='';
+ if(choice==='no'){
+  const pending=new Set(Array.from(document.querySelectorAll('#to-review-jobs article[data-pending]'),card=>card.dataset.identity));
+  const kept=identities.filter(id=>!pending.has(id));
+  if(kept.length<identities.length)note=' Not skipped: a job whose add was started. Use Finish adding.';
+  identities=kept;
+  if(!identities.length){$('#to-review-status').textContent=note.trim();return}
+ }
+ pcReviewSave('answer',{choice,identities,reason:choice==='no'?$('#to-review-note').value.trim():''},note);
 });
 
 /* Floating Settings popup (/api/agent-settings) keeping current page in view behind a blurred backdrop. */

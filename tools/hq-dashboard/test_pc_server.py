@@ -2625,6 +2625,60 @@ class IntegrationSQLite(Integration):
             expect(plain).not_to_contain_text('Not added to your tracker')
             browser.close()
 
+    def test_review_retry_keeps_focus_and_bulk_skip_leaves_pending_browser(self):
+        """CHQ-109: retry must not drop focus, and one unfinished Add must not block skipping the others."""
+        from playwright.sync_api import expect, sync_playwright
+
+        rows = [dict(identity=name, title=name, company='Example Company', link='https://example.com/' + name,
+                     place_text='Elsewhereland', posted_on='2026-01-05', found_by='Employer website',
+                     repost_note='', source_link='', pending_yes=name == 'Pending')
+                for name in ('Plain', 'Pending')]
+        broken, sent = [False], []
+
+        def listing(route):
+            if broken[0]:
+                route.fulfill(status=503, json=dict(error='Fictional outage.'))
+            else:
+                route.fulfill(json=dict(jobs=rows, remaining=len(rows), suggestions=[]))
+
+        def answer(route):
+            sent.append(route.request.post_data_json)
+            route.fulfill(json=dict(ok=True, answered=len(sent[-1]['identities'])))
+
+        self.serve_tls()
+        with sync_playwright() as p:
+            browser = p.webkit.launch()
+            page = browser.new_page(ignore_https_errors=True)
+            page.route('**/api/to-review', listing)
+            page.route('**/api/to-review/answer', answer)
+            self.browser_login(page)
+            expect(page.locator('#to-review-tab')).to_be_enabled()
+            broken[0] = True
+            page.locator('#to-review-tab').click()
+            retry = page.get_by_role('button', name='Try again')
+            retry.focus()
+            page.keyboard.press('Enter')
+            expect(retry).to_be_focused()
+            broken[0] = False
+            page.keyboard.press('Enter')
+            expect(page.locator('#to-review-jobs article')).to_have_count(2)
+            expect(page.locator('#to-review-status')).to_be_focused()
+
+            cards = page.locator('#to-review-jobs article')
+            plain, pending = (cards.filter(has_text=name + ' ·') for name in ('Plain', 'Pending'))
+            skip = page.locator('[data-review-bulk="no"]')
+            pending.locator('.review-check').check()
+            skip.click()
+            expect(page.locator('#to-review-status')).to_contain_text('Not skipped')
+            self.assertEqual(sent, [])
+            plain.locator('.review-check').check()
+            skip.click()
+            expect(plain.locator('.chip')).to_have_text('Skipped')
+            expect(pending.locator('.chip')).to_have_text('Save not finished')
+            expect(page.locator('#to-review-status')).to_contain_text('Use Finish adding')
+            self.assertEqual([item['identities'] for item in sent], [['Plain']])
+            browser.close()
+
     def test_posting_review_uses_evidence_titles_and_legacy_source_labels_browser(self):
         from playwright.sync_api import expect, sync_playwright
 
