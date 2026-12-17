@@ -175,6 +175,7 @@ document.addEventListener('click',async e=>{const t=e.target.closest('[data-pc-f
 /* On-demand discovery is separate from document tasks. Results never enter the workbook until the owner saves a lead. */
 let PC_SEARCHES=[],PC_SEARCH_BUSY=false,PC_SEARCH_FETCH=false,PC_SEARCH_STAMP='';
 function pcSearchLink(value){try{const u=new URL(String(value||''));return u.protocol==='https:'&&!u.username&&!u.password?u.href:''}catch{return ''}}
+function pcExactLink(value){return pcSearchLink(value)?String(value):''}
 function pcSearchKey(value){const u=pcSearchLink(value);return u?u.replace(/#.*$/,'').replace(/\/$/,''):''}
 function pcSearchJob(result){const link=pcSearchKey(result.link);return link?D.jobs.find(j=>pcSearchKey(j.Link)===link):null}
 function pcSearchError(message){const el=$('#s-err');el.textContent=message;el.hidden=false}
@@ -283,11 +284,13 @@ function pcReviewCount(message=''){
 }
 
 /* Keep an answered job where it was, with its outcome in place of the actions. */
-function pcReviewResolve(identities,choice,note=''){
- let first=null;
+function pcReviewResolve(identities,choice,note,free){
+ let first=null,take=free();
  for(const card of $('#to-review-jobs').querySelectorAll('article')){
   if(!identities.includes(card.dataset.identity))continue;
   card.dataset.answered=choice;
+  // Focus inside a form about to be removed moves to that card's result.
+  take=take||card.querySelector('form').contains(document.activeElement);
   card.querySelector('form').remove();
   card.querySelector('.review-select').remove();
   card.querySelector('.review-state-note')?.remove();
@@ -301,14 +304,17 @@ function pcReviewResolve(identities,choice,note=''){
   first=first||result;
  }
  pcReviewCount((identities.length===1?'1 answer saved.':identities.length+' answers saved.')+note);
- first?.focus();
+ if(take)first?.focus();
 }
 
 async function pcReviewSave(path,payload,note=''){
  const status=$('#to-review-status'),section=$('#v-to-review');
  const disabled=Array.from(section.querySelectorAll('button:not([disabled])'));
  disabled.forEach(button=>button.disabled=true);
- const focusStatus=()=>{status.tabIndex=-1;status.focus()};
+ // A reply must not pull focus back from somewhere the user has since moved to.
+ const origin=document.activeElement;
+ const free=()=>[document.body,origin,null].includes(document.activeElement);
+ const focusStatus=()=>{if(free()){status.tabIndex=-1;status.focus()}};
  // A redraw after a failed or partial answer must not lose typed notes.
  const redraw=async message=>{
   const notes=new Map(Array.from(section.querySelectorAll('article[data-identity]'),
@@ -331,7 +337,7 @@ async function pcReviewSave(path,payload,note=''){
    await pcReviewRefresh(path==='restore'?'Job restored to review.':'Filter choice saved.');
    focusStatus();
   }else if(result.answered===payload.identities.length){
-   pcReviewResolve(payload.identities,payload.choice,note);
+   pcReviewResolve(payload.identities,payload.choice,note,free);
   }else{
    // Another tab or an earlier try answered some of these, possibly differently.
    await redraw((result.answered?`${result.answered} of ${payload.identities.length} answers saved; the rest were already answered.`:
@@ -363,7 +369,10 @@ function pcSourceHealth(sources){
    esc(source.state==='quiet'?'reached, no postings.':source.state==='ok'?source.found+' found.':source.reason)}</li>`).join('')}</ul>`;
 }
 
+let PC_REVIEW_LOAD=0;
 async function pcReviewRefresh(message=''){
+ // Only the newest load may draw: an older reply can arrive after it.
+ const load=++PC_REVIEW_LOAD;
  const status=$('#to-review-status'),jobs=$('#to-review-jobs'),bulk=$('#to-review-bulk');
  const filters=$('#to-review-filters'),suggestions=$('#to-review-suggestions');
  const filtered=$('#to-review-filtered'),filteredJobs=$('#to-review-filtered-jobs');
@@ -371,6 +380,7 @@ async function pcReviewRefresh(message=''){
  jobs.setAttribute('aria-busy','true');
  try{
   const data=await pcFetch('/api/to-review');
+  if(load!==PC_REVIEW_LOAD)return;
   PC_REVIEW_AGENT=data.agent_status?' Search agent: '+data.agent_status:'';
   pcSourceHealth(data.sources||[]);
   jobs.replaceChildren();
@@ -382,8 +392,8 @@ async function pcReviewRefresh(message=''){
    card.className='review-posting';
    card.dataset.identity=job.identity;
    if(job.pending_yes)card.dataset.pending='';
-   const link=pcSearchLink(job.link);
-   const source=pcSearchLink(job.source_link);
+   const link=pcExactLink(job.link);
+   const source=pcExactLink(job.source_link);
    const heading='review-job-'+index;
    // The list carries no eligibility verdict, so no card may claim one.
    const [tone,state,stateNote]=job.pending_yes
@@ -433,7 +443,7 @@ async function pcReviewRefresh(message=''){
   for(const job of dropped){
    const card=document.createElement('article');
    card.className='review-posting';
-   const link=pcSearchLink(job.link);
+   const link=pcExactLink(job.link);
    card.innerHTML=`<h2>${esc(job.title)} · ${esc(job.company)}</h2>
     <p>${job.fit_check==='out_of_reach'?'<strong>Out of reach</strong> · ':''}${esc(job.reason)}</p>
     ${link?`<p><a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Open posting <span class="sr">(opens a new tab)</span></a></p>`:''}`;
@@ -468,21 +478,22 @@ async function pcReviewRefresh(message=''){
    suggestions.append(card);
   }
  }catch(error){
+  if(load!==PC_REVIEW_LOAD)return;
   filtered.hidden=true;filteredJobs.replaceChildren();bulk.hidden=true;filters.hidden=true;
-  status.textContent='Couldn’t load the review list. '+error.message;
+  status.textContent=(message?message+' ':'')+'Couldn’t load the review list. '+error.message;
   const retry=document.createElement('button');
   retry.type='button';
   retry.className='btn ghost';
   retry.textContent='Try again';
   // The redraw removes the focused button, so put focus somewhere useful.
   retry.onclick=async()=>{
-   await pcReviewRefresh();
+   await pcReviewRefresh(message);
    if(document.activeElement!==document.body)return;
    const again=jobs.querySelector(':scope > button');
    if(again)again.focus();else{status.tabIndex=-1;status.focus()}
   };
   jobs.replaceChildren(retry);
- }finally{jobs.removeAttribute('aria-busy')}
+ }finally{if(load===PC_REVIEW_LOAD)jobs.removeAttribute('aria-busy')}
 }
 
 $('#to-review-bulk').addEventListener('click',event=>{

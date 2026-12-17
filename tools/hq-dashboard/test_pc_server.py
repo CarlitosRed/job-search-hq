@@ -2679,6 +2679,89 @@ class IntegrationSQLite(Integration):
             self.assertEqual([item['identities'] for item in sent], [['Plain']])
             browser.close()
 
+    def test_review_keeps_exact_link_save_result_and_user_focus_browser(self):
+        """CHQ-109: exact posting URL, a failed reload keeps the save result, and late replies steal nothing."""
+        from playwright.sync_api import expect, sync_playwright
+
+        exact = 'https://EXAMPLE.com:443/jobs/role?ref=Foo#Apply'
+        rows = [dict(identity=name, title=name, company='Example Company', link=exact,
+                     place_text='Elsewhereland', posted_on='2026-01-05', found_by='Employer website',
+                     repost_note='', source_link=exact, pending_yes=False)
+                for name in ('Alpha', 'Bravo')]
+        mode, loads, answers = ['ok'], [], []
+        listed = dict(jobs=rows, remaining=len(rows), suggestions=[])
+
+        def listing(route):
+            if mode[0] == 'hold':
+                loads.append(route)
+            elif mode[0] == 'down':
+                route.fulfill(status=503, json=dict(error='Fictional outage.'))
+            else:
+                route.fulfill(json=listed)
+
+        self.serve_tls()
+        with sync_playwright() as p:
+            browser = p.webkit.launch()
+            page = browser.new_page(ignore_https_errors=True)
+
+            def wait_for(held):
+                for _ in range(100):
+                    if held:
+                        return
+                    page.wait_for_timeout(50)
+                self.fail('request never arrived')
+
+            page.route('**/api/to-review', listing)
+            page.route('**/api/to-review/answer', lambda route: answers.append(route))
+            self.browser_login(page)
+            page.locator('#to-review-tab').click()
+            cards = page.locator('#to-review-jobs article')
+            alpha, bravo = (cards.filter(has_text=name + ' ·') for name in ('Alpha', 'Bravo'))
+            expect(alpha.get_by_role('link', name='Open posting')).to_have_attribute('href', exact)
+            expect(alpha.get_by_role('link', name='Employer website')).to_have_attribute('href', exact)
+
+            # A reply that arrives after the user moved on must not pull focus back.
+            alpha.get_by_role('button', name='Skip').focus()
+            page.keyboard.press('Enter')
+            wait_for(answers)
+            bravo.locator('[name="reason"]').focus()
+            answers.pop().fulfill(json=dict(ok=True, answered=1))
+            expect(alpha.locator('.chip')).to_have_text('Skipped')
+            expect(bravo.locator('[name="reason"]')).to_be_focused()
+
+            # A partial save followed by a failed reload keeps the result, also after retry.
+            page.locator('.seg [data-v="overview"]').click()
+            page.locator('#to-review-tab').click()
+            expect(cards).to_have_count(2)
+            for card in (alpha, bravo):
+                card.locator('.review-check').check()
+            page.locator('[data-review-bulk="no"]').click()
+            wait_for(answers)
+            mode[0] = 'down'
+            answers.pop().fulfill(json=dict(ok=True, answered=1))
+            status = page.locator('#to-review-status')
+            expect(status).to_contain_text('Fictional outage.')
+            expect(status).to_contain_text('1 of 2 answers saved')
+            page.get_by_role('button', name='Try again').click()
+            expect(status).to_contain_text('1 of 2 answers saved')
+            expect(status).to_contain_text('Fictional outage.')
+            mode[0] = 'hold'
+            page.get_by_role('button', name='Try again').click()
+            wait_for(loads)
+            older = loads.pop()
+
+            # A newer load wins over an older one that fails late.
+            mode[0] = 'ok'
+            page.locator('.seg [data-v="overview"]').click()
+            page.locator('#to-review-tab').click()
+            expect(cards).to_have_count(2)
+            older.fulfill(status=503, json=dict(error='Stale outage.'))
+            page.wait_for_timeout(300)
+            expect(cards).to_have_count(2)
+            expect(status).not_to_contain_text('Stale outage.')
+
+            browser.close()
+
     def test_posting_review_uses_evidence_titles_and_legacy_source_labels_browser(self):
         from playwright.sync_api import expect, sync_playwright
 
