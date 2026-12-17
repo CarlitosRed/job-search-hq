@@ -2762,6 +2762,59 @@ class IntegrationSQLite(Integration):
 
             browser.close()
 
+    def test_review_date_warning_survives_every_card_state_browser(self):
+        """CHQ-109: an unconfirmed date stays marked while pending, added or skipped."""
+        from playwright.sync_api import expect, sync_playwright
+
+        # name: (date unconfirmed, pending, button to press, chip before, chip after)
+        table = {
+            'SureNew': (False, False, None, 'Eligibility not confirmed', None),
+            'SureAdded': (False, False, 'Add to tracker', 'Eligibility not confirmed', 'In tracker'),
+            'SureSkipped': (False, False, 'Skip', 'Eligibility not confirmed', 'Skipped'),
+            'SurePending': (False, True, None, 'Save not finished', None),
+            'SureFinished': (False, True, 'Finish adding', 'Save not finished', 'In tracker'),
+            'UnsureNew': (True, False, None, 'Needs review', None),
+            'UnsureAdded': (True, False, 'Add to tracker', 'Needs review', 'In tracker'),
+            'UnsureSkipped': (True, False, 'Skip', 'Needs review', 'Skipped'),
+            'UnsurePending': (True, True, None, 'Save not finished', None),
+            'UnsureFinished': (True, True, 'Finish adding', 'Save not finished', 'In tracker'),
+        }
+        rows = []
+        for name, (unsure, pending, *_) in table.items():
+            row = dict(identity=name, title=name, company='Example Company', link='https://example.com/' + name,
+                       place_text='Elsewhereland', posted_on='2026-01-05', found_by='Example job feed',
+                       repost_note='', source_link='', pending_yes=pending)
+            if unsure:
+                row.update(date_confirmed=False, date_note='Date not confirmed by employer')
+            rows.append(row)
+
+        self.serve_tls()
+        with sync_playwright() as p:
+            browser = p.webkit.launch()
+            page = browser.new_page(ignore_https_errors=True)
+            page.route('**/api/to-review', lambda route: route.fulfill(
+                json=dict(jobs=rows, remaining=len(rows), suggestions=[])))
+            page.route('**/api/to-review/answer', lambda route: route.fulfill(json=dict(ok=True, answered=1)))
+            self.browser_login(page)
+            page.locator('#to-review-tab').click()
+            wrong = []
+            for name, (unsure, pending, button, before, after) in table.items():
+                card = page.locator(f'#to-review-jobs article[data-identity="{name}"]')
+                expect(card.locator('.chip')).to_have_text(before)
+                stages = ['before']
+                for stage in (['before', 'after'] if button else stages):
+                    if stage == 'after':
+                        card.get_by_role('button', name=button).click()
+                        expect(card.locator('.chip')).to_have_text(after)
+                    text = card.inner_text()
+                    if (('Date not confirmed by employer' in text) != unsure
+                            or ('date not confirmed)' in text) != unsure):
+                        wrong.append(f'{name} {stage}')
+                    if stage == 'after' and ('Check location' in text or 'Save not finished' in text):
+                        wrong.append(f'{name} {stage}: open-card wording remains')
+            self.assertEqual(wrong, [])
+            browser.close()
+
     def test_posting_review_uses_evidence_titles_and_legacy_source_labels_browser(self):
         from playwright.sync_api import expect, sync_playwright
 

@@ -283,6 +283,20 @@ function pcReviewCount(message=''){
  $('#to-review-bulk').hidden=!left;
 }
 
+/* The one place a card's state and date certainty are worded: open, pending and answered.
+   The list carries no eligibility verdict, so no state may claim one. */
+function pcReviewState(job,answer){
+ const unsure=job.date_confirmed===false;
+ const [tone,chip,note]=answer==='yes'?['g','In tracker','']:answer==='no'?['','Skipped','']:
+  job.pending_yes?['a','Save not finished','Adding this job was started but not completed. It may already be in your tracker. Finish adding it; no second entry is created.']:
+  unsure?['a','Needs review','']:['','Eligibility not confirmed',''];
+ return {tone,chip,
+  noteTone:unsure||(!answer&&job.pending_yes)?'a':'',
+  note:[note,unsure?(job.date_note||'Date not confirmed by employer')+'.':'',
+   answer?'':'Check location and work authorization in the posting.'].filter(Boolean).join(' '),
+  posted:`Posted <time datetime="${esc(job.posted_on)}">${esc(job.posted_on)}</time>${unsure?' (date not confirmed)':''}`};
+}
+
 /* Keep an answered job where it was, with its outcome in place of the actions. */
 function pcReviewResolve(identities,choice,note,free){
  let first=null,take=free();
@@ -293,10 +307,12 @@ function pcReviewResolve(identities,choice,note,free){
   take=take||card.querySelector('form').contains(document.activeElement);
   card.querySelector('form').remove();
   card.querySelector('.review-select').remove();
-  card.querySelector('.review-state-note')?.remove();
-  const chip=card.querySelector('.chip');
-  chip.className=choice==='yes'?'chip g':'chip';
-  chip.textContent=choice==='yes'?'In tracker':'Skipped';
+  const view=pcReviewState(card.reviewJob,choice);
+  const chip=card.querySelector('.chip'),note=card.querySelector('.review-state-note');
+  chip.className='chip '+view.tone;
+  chip.textContent=view.chip;
+  if(view.note){note.className='review-state-note '+view.noteTone;note.textContent=view.note}
+  else note.remove();
   const result=card.querySelector('.review-result');
   result.textContent=choice==='yes'?'In your tracker.':
    'Skipped. Skipping adds nothing to your tracker, and it won’t be listed for review again.';
@@ -395,15 +411,12 @@ async function pcReviewRefresh(message=''){
    const link=pcExactLink(job.link);
    const source=pcExactLink(job.source_link);
    const heading='review-job-'+index;
-   // The list carries no eligibility verdict, so no card may claim one.
-   const [tone,state,stateNote]=job.pending_yes
-    ?['a','Save not finished','Adding this job was started but not completed. It may already be in your tracker. Finish adding it; no second entry is created.']
-    :job.date_confirmed===false?['a','Needs review',(job.date_note||'Date not confirmed by employer')+'.']
-    :['','Eligibility not confirmed',''];
+   const view=pcReviewState(job);
+   card.reviewJob=job;
    card.innerHTML=`<div class="review-head"><h2 id="${heading}">${esc(job.title)} · ${esc(job.company)}</h2>
-     <span class="chip ${tone}">${state}</span></div>
-    <p>${esc(job.place_text || 'Location not stated')} · Posted <time datetime="${esc(job.posted_on)}">${esc(job.posted_on)}</time></p>
-    <p class="review-state-note ${tone}">${esc((stateNote?stateNote+' ':'')+'Check location and work authorization in the posting.')}</p>
+     <span class="chip ${view.tone}">${view.chip}</span></div>
+    <p>${esc(job.place_text || 'Location not stated')} · ${view.posted}</p>
+    <p class="review-state-note ${view.noteTone}">${esc(view.note)}</p>
     <ul class="review-why" aria-label="Why this job is here">
      <li>Found by ${source?`<a href="${esc(source)}" target="_blank" rel="noopener noreferrer">${esc(job.found_by || 'Employer search')}</a>`:esc(job.found_by || 'Employer search')}${job.pending_yes?'.':'; the title matches a role in your profile.'}</li>
      ${job.agent_reason?`<li>Search agent’s reason: ${esc(job.agent_reason)}</li>`:''}
