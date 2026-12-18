@@ -2087,6 +2087,33 @@ try {
             browser.close()
 
 
+class ReviewOwnership(unittest.TestCase):
+    """CHQ-109: one rule owns every change to the To review view after an await."""
+
+    WRITES = ('.textContent', '.innerHTML', '.replaceChildren', '.replaceWith', '.focus(', '.hidden=',
+              '.value=', '.checked=', '.readOnly', '.setAttribute', '.append(', '.remove(')
+
+    def test_nothing_writes_the_review_view_after_an_await_except_the_owners(self):
+        source = (HERE / 'hosted' / 'pc-tools.js').read_text(encoding='utf-8')
+        review = source[source.index('let PC_REVIEW_AGENT'):source.index('/* Floating Settings popup')]
+        functions = re.findall(r'^(async )?function (\w+)\(.*?\n\}\n', review, re.S | re.M)
+        bodies = {m.group(2): m.group(0) for m in re.finditer(r'^(async )?function (\w+)\(.*?\n\}\n', review, re.S | re.M)}
+        asynchronous = {name for name, body in bodies.items() if body.startswith('async ')}
+        self.assertEqual(asynchronous, {'pcReviewSave', 'pcReviewRefresh'})
+        for name in sorted(asynchronous):
+            after = bodies[name].split('await ', 1)[1]
+            for write in self.WRITES:
+                self.assertNotIn(write, after, f'{name} writes {write} after an await')
+        # The owners are called from exactly these places and nowhere else.
+        owners = ('pcReviewDraw', 'pcReviewFailed', 'pcReviewAnswered')
+        for owner in owners:
+            callers = {name for name, body in bodies.items() if name != owner and owner + '(' in body}
+            self.assertEqual(callers, {'pcReviewSave': {'pcReviewSave'}, 'pcReviewAnswered': {'pcReviewSave'}}.get(owner, {'pcReviewRefresh'}), owner)
+        # Nothing remembers a focus target across an await.
+        self.assertNotIn('from.', review)
+        self.assertNotIn('.focus()', bodies['pcReviewSave'] + bodies['pcReviewRefresh'])
+
+
 class TrackerLauncherDocs(unittest.TestCase):
     def test_plain_launcher_documents_fit_and_star_limitations(self):
         readme = (HERE.parent / 'tracker' / 'README.md').read_text(encoding='utf-8')
@@ -3164,6 +3191,229 @@ class IntegrationSQLite(Integration):
             page.evaluate('() => pcReviewRefresh()')
             expect(card('Bravo')).to_contain_text('Visa or work-permit support')
             browser.close()
+
+    def test_review_random_interleavings_never_let_a_stale_reply_change_the_view_browser(self):
+        # CHQ-109: replay random orders, delays, losses and failures of reads, saves, retries and filter replies
+        # against the real page; after every step no stale reply may change controls, notes, selection or focus.
+        import copy
+        import random
+        from playwright.sync_api import sync_playwright
+
+        names = ('Alpha', 'Bravo', 'Cara', 'Dune')
+        for seed in range(1, int(os.environ.get('CHQ_REVIEW_STRESS_SEEDS', '6')) + 1):
+            rng = random.Random(seed)
+            server = dict(live=False, clock=0, committed={}, filter='suggested', reads=[], saves=[], filters=[],
+                          reply_seen=set(), behind=None, violations=[], posts=0)
+            log = []
+
+            def listing(route):
+                server['clock'] += 1
+                rows = [dict(identity=n, title=n, company='Example Company', link='https://example.com/' + n,
+                             place_text='Elsewhereland', posted_on='2026-01-05', found_by='Employer website',
+                             repost_note='', source_link='', pending_yes=False)
+                        for n in names if n not in server['committed']]
+                body = dict(jobs=rows, remaining=len(rows), sources=[], suggestions=[dict(
+                    id='f1', kind='title_drop', value='intern', why='Fictional.', state=server['filter'])])
+                if server['live']:
+                    server['reads'].append((route, body, server['clock']))
+                else:
+                    route.fulfill(json=body)
+
+            def save_post(route):
+                server['clock'] += 1
+                if server['saves'] or server['filters'] or server['behind'] is not None:
+                    server['violations'].append('a save was sent while another was out or the screen was behind')
+                ids = route.request.post_data_json['identities']
+                fresh = [i for i in ids if i not in server['committed']]
+                for i in fresh:
+                    server['committed'][i] = server['clock']
+                server['saves'].append((route, ids, len(fresh), server['clock']))
+
+            def filter_post(route):
+                server['clock'] += 1
+                if server['saves'] or server['filters'] or server['behind'] is not None:
+                    server['violations'].append('a filter was sent while another save was out or the screen was behind')
+                server['filter'] = 'approved'
+                server['filters'].append((route, server['clock']))
+
+            self.serve_tls()
+            with sync_playwright() as p:
+                browser = p.webkit.launch()
+                page = browser.new_page(ignore_https_errors=True)
+                errors = []
+                page.on('pageerror', lambda error: errors.append(str(error)))
+                page.route('**/api/to-review', listing)
+                page.route('**/api/to-review/answer', save_post)
+                page.route('**/api/to-review/filter', filter_post)
+                self.browser_login(page)
+                page.locator('#to-review-tab').click()
+                page.locator('#to-review-jobs article').first.wait_for()
+                server['live'] = True
+                notes, picked = {}, {}
+
+                def view():
+                    return page.evaluate('''() => ({cards: [...document.querySelectorAll('#to-review-jobs article[data-identity]')]
+                        .map(a => ({id: a.dataset.identity, open: !!a.querySelector('form'),
+                            note: a.querySelector('[name=reason]')?.value ?? null,
+                            picked: a.querySelector('.review-check')?.checked ?? null})),
+                        retry: !!document.querySelector('[data-key="list|retry"]')})''')
+
+                def settle():
+                    page.wait_for_timeout(40)
+
+                def hold_focus():
+                    page.evaluate('() => { window.__held = document.activeElement }')
+
+                def check(step):
+                    state = view()
+                    for card in state['cards']:
+                        if not card['open']:
+                            continue
+                        if card['id'] in server['reply_seen']:
+                            server['violations'].append(f'{card["id"]} is actionable after its save reply arrived')
+                        if card['note'] != notes.get(card['id'], ''):
+                            server['violations'].append(f'note of {card["id"]} is {card["note"]!r}, typed {notes.get(card["id"], "")!r}')
+                        if card['picked'] != picked.get(card['id'], False):
+                            server['violations'].append(f'selection of {card["id"]} changed')
+                    focus = page.evaluate('''() => { const h = window.__held, s = document.querySelector('#v-to-review'),
+                        a = document.activeElement;
+                        const alive = !h || h.isConnected && !h?.disabled && !h?.closest('[hidden]');
+                        const result = {alive, same: !h || a === h, inside: s.contains(a) && a !== s};
+                        if (!alive) window.__held = a;
+                        return result }''')
+                    if focus['alive'] and not focus['same']:
+                        server['violations'].append('focus moved off a control that is still there')
+                    if not focus['alive'] and not focus['inside']:
+                        server['violations'].append('focus was left on the page body')
+                    if errors:
+                        server['violations'].append('page error: ' + errors[-1])
+                    if server['violations']:
+                        self.fail(f'seed {seed} after {step!r}: {server["violations"][0]}\nsteps: {log}')
+
+                def release_read():
+                    route, body, clock = server['reads'].pop(rng.randrange(len(server['reads'])))
+                    if rng.random() < 0.25:
+                        route.fulfill(status=503, json=dict(error='Fictional outage.'))
+                        return 'read fails'
+                    route.fulfill(json=body)
+                    if server['behind'] is not None and clock > server['behind']:
+                        server['behind'] = None
+                    return 'read ok'
+
+                def release_save():
+                    route, ids, fresh, clock = server['saves'].pop(0)
+                    mode = rng.choice(('ok', 'ok', 'lost', 'partial'))
+                    if mode == 'lost':
+                        route.abort()
+                        server['behind'] = clock
+                    elif mode == 'partial':
+                        route.fulfill(json=dict(ok=True, answered=max(0, len(ids) - 1)))
+                        server['behind'] = clock
+                    else:
+                        route.fulfill(json=dict(ok=True, answered=len(ids)))
+                        server['reply_seen'].update(ids)
+                        server['behind'] = None
+                    return 'save ' + mode
+
+                def release_filter():
+                    route, clock = server['filters'].pop(0)
+                    if rng.random() < 0.3:
+                        route.abort()
+                        server['behind'] = clock
+                        return 'filter lost'
+                    route.fulfill(json=dict(ok=True))
+                    server['behind'] = clock
+                    return 'filter ok'
+
+                for _ in range(40):
+                    cards = [c for c in view()['cards'] if c['open']]
+                    options = ['refresh', 'refresh', 'focus', 'type', 'pick']
+                    if cards:
+                        options += ['skip', 'skip']
+                    if page.locator('[data-review-bulk="no"]:visible').count():
+                        options.append('bulk')
+                    if view()['retry']:
+                        options.append('retry')
+                    if page.locator('[data-part="approve"]:visible').count():
+                        options.append('approve')
+                    if server['reads']:
+                        options += ['read'] * 3
+                    if server['saves']:
+                        options += ['save'] * 2
+                    if server['filters']:
+                        options.append('filter')
+                    step = rng.choice(options)
+                    target = rng.choice(cards)['id'] if cards else None
+                    try:
+                        if step == 'refresh':
+                            page.evaluate('() => { pcReviewRefresh() }')
+                        elif step == 'retry':
+                            page.locator('[data-key="list|retry"]').click()
+                            hold_focus()
+                        elif step == 'approve':
+                            page.locator('[data-part="approve"]:visible').first.dispatch_event('click')
+                        elif step == 'focus':
+                            card = page.locator(f'#to-review-jobs article[data-identity="{target}"]') if target else None
+                            choice = rng.choice(('note', 'check', 'no', 'bulk', 'status'))
+                            if choice == 'status' or not card:
+                                page.evaluate('() => { const s = document.querySelector("#to-review-status"); s.tabIndex = -1; s.focus() }')
+                            elif choice == 'bulk':
+                                page.locator('[data-review-bulk="no"]').focus()
+                            else:
+                                card.locator({'note': '[name="reason"]', 'check': '.review-check', 'no': '[data-part="no"]'}[choice]).focus()
+                            hold_focus()
+                        elif step == 'type' and target:
+                            field = page.locator(f'#to-review-jobs article[data-identity="{target}"] [name="reason"]')
+                            field.focus()
+                            page.keyboard.type(rng.choice('xyz'))
+                            notes[target] = field.input_value()
+                            hold_focus()
+                        elif step == 'pick' and target:
+                            box = page.locator(f'#to-review-jobs article[data-identity="{target}"] .review-check')
+                            state = rng.random() < 0.5
+                            box.set_checked(state)
+                            picked[target] = state
+                            hold_focus()
+                        elif step == 'skip' and target:
+                            before = len(server['saves'])
+                            page.locator(f'#to-review-jobs article[data-identity="{target}"] [data-part="no"]').dispatch_event('click')
+                        elif step == 'bulk':
+                            page.locator('[data-review-bulk="no"]').dispatch_event('click')
+                        elif step == 'read' and server['reads']:
+                            step = release_read()
+                        elif step == 'save' and server['saves']:
+                            step = release_save()
+                        elif step == 'filter' and server['filters']:
+                            step = release_filter()
+                    except Exception as error:  # a step whose target vanished is skipped, never counted
+                        step += ' (skipped: ' + type(error).__name__ + ')'
+                    log.append(step)
+                    settle()
+                    check(step)
+                # Drain everything; the screen must end up matching the server.
+                for _ in range(60):
+                    if server['filters']:
+                        release_filter()
+                    elif server['saves']:
+                        server['saves'].pop(0)[0].fulfill(json=dict(ok=True, answered=0))
+                    elif server['reads']:
+                        route, body, clock = server['reads'].pop(0)
+                        route.fulfill(json=body)
+                    else:
+                        page.wait_for_timeout(80)
+                        if not (server['reads'] or server['saves'] or server['filters']):
+                            page.evaluate('() => { pcReviewRefresh() }')
+                            page.wait_for_timeout(80)
+                            if not server['reads']:
+                                break
+                    settle()
+                server['live'] = False
+                page.evaluate('() => { pcReviewRefresh() }')
+                page.wait_for_timeout(300)
+                open_now = sorted(c['id'] for c in view()['cards'] if c['open'])
+                self.assertEqual(open_now, sorted(n for n in names if n not in server['committed']),
+                                 f'seed {seed} ended with a screen that does not match the server; steps: {log}')
+                browser.close()
 
     def test_posting_review_uses_evidence_titles_and_legacy_source_labels_browser(self):
         from playwright.sync_api import expect, sync_playwright
