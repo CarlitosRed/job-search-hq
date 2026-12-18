@@ -43,6 +43,7 @@
 .review-select{display:inline-flex;align-items:center;gap:8px;min-height:44px}
 .review-result{font-weight:600}
 .review-eligibility blockquote{margin:4px 0;padding-left:10px;border-left:3px solid var(--line);color:var(--ink2);max-width:80ch}
+.review-wording{margin:4px 0;padding-left:18px;max-width:80ch}
 .review-links{display:flex;flex-wrap:wrap;gap:4px 16px}
 .review-actions [aria-disabled="true"],#v-to-review button[aria-disabled="true"]{opacity:.55;cursor:default}
 .review-actions .btn{justify-content:center}

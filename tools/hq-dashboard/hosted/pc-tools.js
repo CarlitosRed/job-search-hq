@@ -352,20 +352,22 @@ function pcReviewState(job,answer){
    'Skipped. Skipping adds nothing to your tracker, and it won’t be listed for review again.':''};
 }
 
-/* Relocation, visa and sponsorship facts exactly as the row carries them. A statement is only called
-   support when the row says support was found: the reasons alone can also be refusals. */
-const PC_RELOCATION={offered:'Relocation assistance offered',declined:'Relocation assistance declined',
- unknown:'Relocation assistance not confirmed (needs human check)'};
+/* Visa, relocation and sponsorship wording exactly as the row carries it. The queue never judges: it lists
+   each [kind, excerpt, field] the engine sent with the engine's own labels, under neutral headings. With no
+   kind there is no label; relocation_status is shown as sent and chooses no heading or colour. */
+function pcReviewWording(heading,reasons,fallback){
+ const rows=(Array.isArray(reasons)?reasons:[]).map(entry=>{
+  const [kind,excerpt,field]=Array.isArray(entry)?entry:[null,entry,null];
+  return [kind?esc(kind)+(field?' ('+esc(field)+')':''):'',esc(excerpt)].filter(Boolean).join(' · ');
+ }).filter(Boolean);
+ if(!rows.length&&fallback)rows.push(esc(fallback));
+ return rows.length?`<p><strong>${heading}</strong></p><ul class="review-wording">${rows.map(row=>`<li>${row}</li>`).join('')}</ul>`:'';
+}
 function pcReviewSupport(job){
- const list=rows=>(Array.isArray(rows)?rows:[]).map(([kind,excerpt,field])=>
-  `${esc(kind)} (${esc(field)}) · ${esc(excerpt)}`).join('<br>');
- const visa=list(job.visa_reasons)||esc(job.visa_evidence||''),relocation=list(job.relocation_reasons);
- const kinds=(Array.isArray(job.visa_reasons)?job.visa_reasons:[]).map(reason=>String(reason[0]).toUpperCase());
- const offers=kinds.length>0&&kinds.every(kind=>kind==='OFFER');
- const moving=Object.hasOwn(PC_RELOCATION,job.relocation_status)?PC_RELOCATION[job.relocation_status]:'';
  return `${job.sponsorship_note?`<p>${esc(job.sponsorship_note)}</p>`:''}
-  ${visa?`<p><strong>${job.visa_evidence&&offers?'Visa or work-permit support':'Visa or work-permit statements'}</strong><br>${visa}</p>`:''}
-  ${moving||relocation?`<p><strong>${moving||'Relocation statements'}</strong>${relocation?'<br>'+relocation:''}</p>`:''}`;
+  ${pcReviewWording('Visa or work-permit wording from the posting',job.visa_reasons,job.visa_evidence)}
+  ${pcReviewWording('Relocation wording from the posting',job.relocation_reasons,'')}
+  ${job.relocation_status?`<p>Relocation status: ${esc(job.relocation_status)}</p>`:''}`;
 }
 
 /* One builder for open, pending and answered cards. */
@@ -396,7 +398,7 @@ function pcReviewCard(job){
   </ul>
   ${pcReviewSupport(job)}
   ${link||evidence&&evidence!==link?`<p class="review-links">${link?outside(link,'Open posting','open'):''}
-   ${evidence&&evidence!==link?outside(evidence,'Open supporting source','evidence'):''}</p>`:''}
+   ${evidence&&evidence!==link?outside(evidence,'Open evidence link','evidence'):''}</p>`:''}
   ${answer?'':`<label class="review-select"><input type="checkbox" class="review-check" data-part="check"> Select<span class="sr"> ${esc(job.title)} at ${esc(job.company)} for a bulk action</span></label>
   <form class="review-actions">
    <label>Note if you skip (optional) <input class="inp" name="reason" maxlength="500" data-part="note"></label>
@@ -528,13 +530,13 @@ async function pcReviewRefresh(){
   pcReviewDraw(data);
  }catch(error){pcReviewFailed(error)}
  PC_REVIEW.shown=seen;
- jobs.removeAttribute('aria-busy');
  pcReviewLock();
  pcReviewKeep(held);
 }
 
 function pcReviewFailed(error){
  const status=$('#to-review-status'),jobs=$('#to-review-jobs');
+ jobs.removeAttribute('aria-busy');
  PC_REVIEW.data=null;
  $('#to-review-filtered').hidden=true;$('#to-review-filtered-jobs').replaceChildren();
  $('#to-review-bulk').hidden=true;$('#to-review-filters').hidden=true;
@@ -550,6 +552,7 @@ function pcReviewFailed(error){
 
 function pcReviewDraw(data){
  const jobs=$('#to-review-jobs');
+ jobs.removeAttribute('aria-busy');
  const filters=$('#to-review-filters'),suggestions=$('#to-review-suggestions');
  const filtered=$('#to-review-filtered'),filteredJobs=$('#to-review-filtered-jobs');
  PC_REVIEW.data=data;

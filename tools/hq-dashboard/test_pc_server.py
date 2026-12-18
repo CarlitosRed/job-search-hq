@@ -2088,28 +2088,54 @@ try {
 
 
 class ReviewOwnership(unittest.TestCase):
-    """CHQ-109: one rule owns every change to the To review view after an await."""
+    """CHQ-109: one rule owns every change to the To review view after an await.
+
+    Rule: every change to the view (cards, status, notes, selection, locks, focus) and to the state that feeds it
+    (drafts, selection, answered) is made by the owners below. Their callers are pcReviewRefresh, after its
+    newest-read check, and pcReviewSave's confirmed-answer path; nothing else writes after an await."""
 
     WRITES = ('.textContent', '.innerHTML', '.replaceChildren', '.replaceWith', '.focus(', '.hidden=',
-              '.value=', '.checked=', '.readOnly', '.setAttribute', '.append(', '.remove(')
+              '.value=', '.checked=', '.readOnly', '.setAttribute', '.removeAttribute', '.append(', '.remove(',
+              '.open=', '.tabIndex')
+    STATE = re.compile(r'PC_REVIEW\.(drafts|picked|answered)\.(set|delete|add|clear)\(')
+    OWNERS = {'pcReviewDraw', 'pcReviewFailed', 'pcReviewAnswered', 'pcReviewLock', 'pcReviewKeep', 'pcReviewCount'}
 
-    def test_nothing_writes_the_review_view_after_an_await_except_the_owners(self):
+    def functions(self):
         source = (HERE / 'hosted' / 'pc-tools.js').read_text(encoding='utf-8')
         review = source[source.index('let PC_REVIEW_AGENT'):source.index('/* Floating Settings popup')]
-        functions = re.findall(r'^(async )?function (\w+)\(.*?\n\}\n', review, re.S | re.M)
-        bodies = {m.group(2): m.group(0) for m in re.finditer(r'^(async )?function (\w+)\(.*?\n\}\n', review, re.S | re.M)}
+        found = {m.group(2): m.group(0) for m in re.finditer(r'^(async )?function (\w+)\(.*?\n\}\n', review, re.S | re.M)}
+        return review, found
+
+    def calls(self, body):
+        return set(re.findall(r'\b(pcReview\w+|pcSourceHealth)\(', body))
+
+    def test_nothing_writes_the_review_view_after_an_await_except_the_owners(self):
+        review, bodies = self.functions()
         asynchronous = {name for name, body in bodies.items() if body.startswith('async ')}
         self.assertEqual(asynchronous, {'pcReviewSave', 'pcReviewRefresh'})
+        # No direct write after the first await, and the only helpers called after it are the owners.
+        allowed_after = {'pcReviewSave': {'pcReviewAnswered', 'pcReviewRefresh', 'pcReviewLock', 'pcReviewBusy'},
+                         'pcReviewRefresh': {'pcReviewDraw', 'pcReviewFailed', 'pcReviewHeld', 'pcReviewLock', 'pcReviewKeep'}}
         for name in sorted(asynchronous):
             after = bodies[name].split('await ', 1)[1]
             for write in self.WRITES:
                 self.assertNotIn(write, after, f'{name} writes {write} after an await')
-        # The owners are called from exactly these places and nowhere else.
-        owners = ('pcReviewDraw', 'pcReviewFailed', 'pcReviewAnswered')
-        for owner in owners:
-            callers = {name for name, body in bodies.items() if name != owner and owner + '(' in body}
-            self.assertEqual(callers, {'pcReviewSave': {'pcReviewSave'}, 'pcReviewAnswered': {'pcReviewSave'}}.get(owner, {'pcReviewRefresh'}), owner)
-        # Nothing remembers a focus target across an await.
+            self.assertIsNone(self.STATE.search(after), f'{name} changes drafts, selection or answers after an await')
+            self.assertLessEqual(self.calls(after) - {name}, allowed_after[name], f'{name} calls a non-owner after an await')
+        # Every state change and view write sits only in the owners and the card builder.
+        for name, body in bodies.items():
+            if self.STATE.search(body):
+                self.assertIn(name, {'pcReviewAnswered', 'pcReviewDraw', 'pcReviewCard'}, f'{name} changes review state')
+        # The owners are called only from where the rule says.
+        callers = {'pcReviewDraw': {'pcReviewRefresh'}, 'pcReviewFailed': {'pcReviewRefresh'},
+                   'pcReviewAnswered': {'pcReviewSave'}}
+        for owner, expected in callers.items():
+            found = {name for name, body in bodies.items() if name != owner and owner + '(' in body}
+            self.assertEqual(found, expected, owner)
+        # The newest-read check comes before anything is drawn, and nothing remembers a focus target.
+        refresh = bodies['pcReviewRefresh']
+        self.assertLess(refresh.index('if(load!==PC_REVIEW.read)return'), refresh.index('pcReviewDraw('))
+        self.assertEqual(refresh.count('load!==PC_REVIEW.read'), 2)  # after the read and after waiting for a save
         self.assertNotIn('from.', review)
         self.assertNotIn('.focus()', bodies['pcReviewSave'] + bodies['pcReviewRefresh'])
 
@@ -3033,14 +3059,15 @@ class IntegrationSQLite(Integration):
                 expect(card(name)).not_to_contain_text('Never shown')
             for text in ('Likely ineligible', verdict['reason'], quote, 'Foreign review', 'Sponsorship: fictional.',
                          'visa (description) · We sponsor visas',
-                         'Relocation assistance not confirmed (needs human check)',
+                         'Visa or work-permit wording from the posting', 'Relocation wording from the posting',
+                         'Relocation status: unknown',
                          'relocation (description) · Moving help'):
                 expect(card('Unlikely')).to_contain_text(text)
             expect(card('Unclear')).to_contain_text('Home review')
             expect(card('Absent')).not_to_contain_text('Home review')
             expect(card('Unlikely').get_by_role('link', name='Open posting')).to_have_attribute(
                 'href', 'https://example.com/Unlikely')
-            expect(card('Unlikely').get_by_role('link', name='Open supporting source')).to_have_attribute(
+            expect(card('Unlikely').get_by_role('link', name='Open evidence link')).to_have_attribute(
                 'href', 'https://example.com/evidence')
             for name, button in (('Unlikely', 'Skip'), ('Unclear', 'Add to tracker')):
                 card(name).get_by_role('button', name=button).click()
@@ -3131,10 +3158,11 @@ class IntegrationSQLite(Integration):
                            visa_reasons=[['REFUSAL', 'We cannot sponsor', 'description']])
             rows[1].update(relocation_status='unknown')
             page.evaluate('() => { pcReviewRefresh() }')
-            expect(card('Alpha')).to_contain_text('Relocation assistance declined')
-            expect(card('Alpha')).to_contain_text('Visa or work-permit statements')
-            expect(card('Alpha')).not_to_contain_text('work-permit support')
-            expect(card('Bravo')).to_contain_text('Relocation assistance not confirmed (needs human check)')
+            expect(card('Alpha')).to_contain_text('REFUSAL (description) · No moving help')
+            expect(card('Alpha')).to_contain_text('REFUSAL (description) · We cannot sponsor')
+            expect(card('Alpha')).to_contain_text('Relocation status: declined')
+            expect(card('Alpha')).not_to_contain_text('support')
+            expect(card('Bravo')).to_contain_text('Relocation status: unknown')
             browser.close()
 
     def test_review_counterexamples_from_review_of_58e922e_browser(self):
@@ -3183,91 +3211,138 @@ class IntegrationSQLite(Integration):
             expect(status).to_contain_text('Couldn’t confirm that change')
             expect(page.get_by_role('button', name='Undo approval')).to_be_visible()
 
-            # A visa restriction is never headed as support, even next to a support excerpt.
+            # Visa wording is listed as sent under a neutral heading, whatever else the row carries.
             state['rows'][1].update(visa_evidence='We sponsor visas',
                                     visa_reasons=[['RESTRICTION', 'Must already hold a permit', 'description']])
             page.evaluate('() => { pcReviewRefresh() }')
-            expect(card('Bravo')).to_contain_text('Visa or work-permit statements')
-            expect(card('Bravo')).not_to_contain_text('work-permit support')
+            expect(card('Bravo')).to_contain_text('Visa or work-permit wording from the posting')
+            expect(card('Bravo')).to_contain_text('RESTRICTION (description) · Must already hold a permit')
+            expect(card('Bravo')).not_to_contain_text('support')
             state['rows'][1]['visa_reasons'] = [['OFFER', 'We sponsor visas', 'description']]
             page.evaluate('() => { pcReviewRefresh() }')
-            expect(card('Bravo')).to_contain_text('Visa or work-permit support')
+            expect(card('Bravo')).to_contain_text('OFFER (description) · We sponsor visas')
+            expect(card('Bravo')).not_to_contain_text('support')
             browser.close()
 
     def test_review_random_interleavings_never_let_a_stale_reply_change_the_view_browser(self):
         # CHQ-109: replay random orders, delays, losses and failures of reads, saves, retries and filter replies
         # against the real page; after every step no stale reply may change controls, notes, selection or focus.
-        import copy
+        # The page reports which snapshot it drew (the agent status carries the snapshot id), so the model knows
+        # what was really drawn instead of assuming it.
         import random
         from playwright.sync_api import sync_playwright
 
-        names = ('Alpha', 'Bravo', 'Cara', 'Dune')
-        for seed in range(1, int(os.environ.get('CHQ_REVIEW_STRESS_SEEDS', '6')) + 1):
+        names = ('Alpha', 'Bravo', 'Cara', 'Dune')  # Dune is an unfinished Add
+        only = [int(n) for n in os.environ.get('CHQ_REVIEW_STRESS_ONLY', '').split(',') if n]
+        for seed in only or range(1, int(os.environ.get('CHQ_REVIEW_STRESS_SEEDS', '6')) + 1):
             rng = random.Random(seed)
-            server = dict(live=False, clock=0, committed={}, filter='suggested', reads=[], saves=[], filters=[],
-                          reply_seen=set(), behind=None, violations=[], posts=0)
+            server = dict(live=False, clock=0, committed={}, filter='suggested', restored=False, reads=[], saves=[],
+                          snaps={}, reply_seen=set(), behind=None, floor=0, drawn=0, drawn_seen=0, violations=[],
+                          bulk_note='')
             log = []
+
+            def rows():
+                made = [dict(identity=n, title=n, company='Example Company', link='https://example.com/' + n,
+                             place_text='Elsewhereland', posted_on='2026-01-05', found_by='Employer website',
+                             repost_note='', source_link='', pending_yes=n == 'Dune')
+                        for n in names if n not in server['committed']]
+                if server['restored'] and 'Eve' not in server['committed']:
+                    made.append(dict(made[0], identity='Eve', title='Eve', link='https://example.com/Eve',
+                                     pending_yes=False) if made else dict(
+                        identity='Eve', title='Eve', company='Example Company', link='https://example.com/Eve',
+                        place_text='Elsewhereland', posted_on='2026-01-05', found_by='Employer website',
+                        repost_note='', source_link='', pending_yes=False))
+                return made
 
             def listing(route):
                 server['clock'] += 1
-                rows = [dict(identity=n, title=n, company='Example Company', link='https://example.com/' + n,
-                             place_text='Elsewhereland', posted_on='2026-01-05', found_by='Employer website',
-                             repost_note='', source_link='', pending_yes=False)
-                        for n in names if n not in server['committed']]
-                body = dict(jobs=rows, remaining=len(rows), sources=[], suggestions=[dict(
-                    id='f1', kind='title_drop', value='intern', why='Fictional.', state=server['filter'])])
+                snap = f'snap{server["clock"]}'
+                server['snaps'][snap] = server['clock']
+                suggestions = [] if server['filter'] == 'rejected' else [
+                    dict(id='f1', kind='title_drop', value='intern', why='Fictional.', state=server['filter'])]
+                dropped = [] if server['restored'] else [dict(
+                    identity='Eve', title='Eve', company='Example Company', link='https://example.com/Eve',
+                    reason='Out of reach.', fit_check='out_of_reach')]
+                body = dict(jobs=rows(), remaining=0, sources=[], suggestions=suggestions, filtered_out=dropped,
+                            agent_status=snap)
                 if server['live']:
                     server['reads'].append((route, body, server['clock']))
                 else:
                     route.fulfill(json=body)
 
-            def save_post(route):
+            def post(route):
                 server['clock'] += 1
-                if server['saves'] or server['filters'] or server['behind'] is not None:
-                    server['violations'].append('a save was sent while another was out or the screen was behind')
-                ids = route.request.post_data_json['identities']
-                fresh = [i for i in ids if i not in server['committed']]
-                for i in fresh:
-                    server['committed'][i] = server['clock']
-                server['saves'].append((route, ids, len(fresh), server['clock']))
+                if server['saves'] or server['behind'] is not None:
+                    server['violations'].append('a change was sent while another was out or the screen was behind')
+                payload = route.request.post_data_json
+                url = route.request.url
+                if url.endswith('/answer'):
+                    ids = payload['identities']
+                    if payload['choice'] == 'no' and 'Dune' in ids:
+                        server['violations'].append('a Skip was sent that includes an unfinished Add')
+                    if payload['choice'] == 'no':
+                        wanted = {notes.get(i, '').strip() for i in ids if len(ids) == 1} | {server['bulk_note'].strip()}
+                        if payload['reason'] not in wanted:
+                            server['violations'].append(f'a Skip carried the note {payload["reason"]!r}, not {sorted(wanted)}')
+                    for i in ids:
+                        server['committed'].setdefault(i, server['clock'])
+                    item = ('answer', route, ids, len(ids), server['clock'], payload.get('reason', ''))
+                elif url.endswith('/filter'):
+                    server['filter'] = dict(approve='approved', undo='suggested', reject='rejected')[payload['action']]
+                    item = ('filter', route, [], 0, server['clock'], '')
+                else:
+                    server['restored'] = True
+                    item = ('restore', route, [], 0, server['clock'], '')
+                server['saves'].append(item)
 
-            def filter_post(route):
-                server['clock'] += 1
-                if server['saves'] or server['filters'] or server['behind'] is not None:
-                    server['violations'].append('a filter was sent while another save was out or the screen was behind')
-                server['filter'] = 'approved'
-                server['filters'].append((route, server['clock']))
+            notes = {}
 
             self.serve_tls()
             with sync_playwright() as p:
                 browser = p.webkit.launch()
                 page = browser.new_page(ignore_https_errors=True)
+                page.set_default_timeout(4000)
                 errors = []
                 page.on('pageerror', lambda error: errors.append(str(error)))
                 page.route('**/api/to-review', listing)
-                page.route('**/api/to-review/answer', save_post)
-                page.route('**/api/to-review/filter', filter_post)
+                page.route('**/api/to-review/answer', post)
+                page.route('**/api/to-review/filter', post)
+                page.route('**/api/to-review/restore', post)
                 self.browser_login(page)
                 page.locator('#to-review-tab').click()
                 page.locator('#to-review-jobs article').first.wait_for()
+                page.evaluate('() => { document.querySelector("#to-review-filtered").open = true }')
                 server['live'] = True
-                notes, picked = {}, {}
+                picked, previous = {}, set()
 
                 def view():
                     return page.evaluate('''() => ({cards: [...document.querySelectorAll('#to-review-jobs article[data-identity]')]
                         .map(a => ({id: a.dataset.identity, open: !!a.querySelector('form'),
                             note: a.querySelector('[name=reason]')?.value ?? null,
+                            ro: a.querySelector('[name=reason]')?.readOnly ?? null,
                             picked: a.querySelector('.review-check')?.checked ?? null})),
-                        retry: !!document.querySelector('[data-key="list|retry"]')})''')
+                        retry: !!document.querySelector('[data-key="list|retry"]'),
+                        bulk: document.querySelector('#to-review-note').value,
+                        bulkRo: document.querySelector('#to-review-note').readOnly,
+                        status: document.querySelector('#to-review-status').textContent})''')
+
+                def drawn_clock(state):
+                    found = [server['snaps'][w] for w in state['status'].split() if w in server['snaps']]
+                    return found[0] if found and 'load the review list' not in state['status'] else None
+
+                # What the page drew before the run began is the starting point, not a stale draw.
+                server['drawn'] = server['drawn_seen'] = drawn_clock(view()) or 0
 
                 def settle():
                     page.wait_for_timeout(40)
 
                 def hold_focus():
-                    page.evaluate('() => { window.__held = document.activeElement }')
+                    page.evaluate('() => { const a = document.activeElement; window.__held = a; window.__heldKey = a.dataset.key || "" }')
 
                 def check(step):
                     state = view()
+                    open_now = {c['id'] for c in state['cards'] if c['open']}
+                    present = {c['id'] for c in state['cards']}
                     for card in state['cards']:
                         if not card['open']:
                             continue
@@ -3277,16 +3352,38 @@ class IntegrationSQLite(Integration):
                             server['violations'].append(f'note of {card["id"]} is {card["note"]!r}, typed {notes.get(card["id"], "")!r}')
                         if card['picked'] != picked.get(card['id'], False):
                             server['violations'].append(f'selection of {card["id"]} changed')
-                    focus = page.evaluate('''() => { const h = window.__held, s = document.querySelector('#v-to-review'),
-                        a = document.activeElement;
-                        const alive = !h || h.isConnected && !h?.disabled && !h?.closest('[hidden]');
-                        const result = {alive, same: !h || a === h, inside: s.contains(a) && a !== s};
-                        if (!alive) window.__held = a;
+                    if state['bulk'] != server['bulk_note']:
+                        server['violations'].append(f'bulk note is {state["bulk"]!r}, expected {server["bulk_note"]!r}')
+                    if not state['retry']:
+                        for gone in previous - present:
+                            if gone not in server['committed'] and gone != 'Eve':
+                                server['violations'].append(f'{gone} left the screen though nothing answered it')
+                    previous.clear()
+                    previous.update(open_now)
+                    clock = drawn_clock(state)
+                    if clock is not None:
+                        if clock < server['drawn']:
+                            server['violations'].append(f'an older snapshot ({clock}) was drawn after a newer one ({server["drawn"]})')
+                        if clock != server['drawn_seen'] and clock < server['floor']:
+                            server['violations'].append(f'a snapshot from before a delivered save reply was drawn ({clock} < {server["floor"]})')
+                        if server['behind'] is not None and clock > server['behind']:
+                            server['behind'] = None
+                        server['drawn'] = max(server['drawn'], clock)
+                        server['drawn_seen'] = clock
+                    focus = page.evaluate('''() => { const h = window.__held, key = window.__heldKey || '',
+                        s = document.querySelector('#v-to-review'), a = document.activeElement;
+                        const alive = !h || (h.isConnected && !h.disabled && !h.closest('[hidden]'));
+                        const owner = key.slice(0, key.lastIndexOf('|'));
+                        const inside = s.contains(a) && a !== s;
+                        const successor = a.id === 'to-review-status' || (a.dataset.key || '') === key ||
+                            (a.dataset.key || '') === owner + '|result' || (!key && (a.dataset.key || '').endsWith('|result'));
+                        const result = {alive, same: !h || a === h, inside, successor};
+                        if (!alive) { window.__held = a; window.__heldKey = a.dataset.key || '' }
                         return result }''')
                     if focus['alive'] and not focus['same']:
                         server['violations'].append('focus moved off a control that is still there')
-                    if not focus['alive'] and not focus['inside']:
-                        server['violations'].append('focus was left on the page body')
+                    if not focus['alive'] and not (focus['inside'] and focus['successor']):
+                        server['violations'].append('focus did not go to the status or that card\'s result')
                     if errors:
                         server['violations'].append('page error: ' + errors[-1])
                     if server['violations']:
@@ -3298,15 +3395,18 @@ class IntegrationSQLite(Integration):
                         route.fulfill(status=503, json=dict(error='Fictional outage.'))
                         return 'read fails'
                     route.fulfill(json=body)
-                    if server['behind'] is not None and clock > server['behind']:
-                        server['behind'] = None
                     return 'read ok'
 
-                def release_save():
-                    route, ids, fresh, clock = server['saves'].pop(0)
-                    mode = rng.choice(('ok', 'ok', 'lost', 'partial'))
+                def release_save(force=None):
+                    kind, route, ids, count, clock, reason = server['saves'].pop(0)
+                    mode = force or rng.choice(('ok', 'ok', 'lost', 'partial'))
+                    if kind != 'answer' and mode == 'partial':
+                        mode = 'ok'
                     if mode == 'lost':
                         route.abort()
+                        server['behind'] = clock
+                    elif kind != 'answer':
+                        route.fulfill(json=dict(ok=True))
                         server['behind'] = clock
                     elif mode == 'partial':
                         route.fulfill(json=dict(ok=True, answered=max(0, len(ids) - 1)))
@@ -3315,153 +3415,188 @@ class IntegrationSQLite(Integration):
                         route.fulfill(json=dict(ok=True, answered=len(ids)))
                         server['reply_seen'].update(ids)
                         server['behind'] = None
-                    return 'save ' + mode
+                        if reason and reason == server['bulk_note'].strip():
+                            server['bulk_note'] = ''
+                        for i in ids:
+                            notes.pop(i, None)
+                            picked.pop(i, None)
+                    server['floor'] = max(server['floor'], clock) if mode == 'ok' and kind == 'answer' else server['floor']
+                    return f'{kind} {mode}'
 
-                def release_filter():
-                    route, clock = server['filters'].pop(0)
-                    if rng.random() < 0.3:
-                        route.abort()
-                        server['behind'] = clock
-                        return 'filter lost'
-                    route.fulfill(json=dict(ok=True))
-                    server['behind'] = clock
-                    return 'filter ok'
+                def one(css):
+                    return page.locator(css + ':visible')
 
                 for _ in range(40):
-                    cards = [c for c in view()['cards'] if c['open']]
-                    options = ['refresh', 'refresh', 'focus', 'type', 'pick']
+                    state = view()
+                    cards = [c for c in state['cards'] if c['open']]
+                    options = ['refresh', 'refresh', 'focus', 'type', 'pick', 'bulknote']
                     if cards:
-                        options += ['skip', 'skip']
-                    if page.locator('[data-review-bulk="no"]:visible').count():
-                        options.append('bulk')
-                    if view()['retry']:
+                        options += ['skip', 'skip', 'add']
+                    if one('[data-review-bulk="no"]').count():
+                        options += ['bulk', 'bulkadd']
+                    if state['retry']:
                         options.append('retry')
-                    if page.locator('[data-part="approve"]:visible').count():
-                        options.append('approve')
-                    if server['reads']:
-                        options += ['read'] * 3
-                    if server['saves']:
-                        options += ['save'] * 2
-                    if server['filters']:
-                        options.append('filter')
+                    for part in ('approve', 'reject', 'undo', 'restore'):
+                        if one(f'[data-part="{part}"]').count():
+                            options.append(part)
+                    options += ['read'] * 3 if server['reads'] else []
+                    options += ['save'] * 3 if server['saves'] else []
                     step = rng.choice(options)
                     target = rng.choice(cards)['id'] if cards else None
-                    try:
-                        if step == 'refresh':
-                            page.evaluate('() => { pcReviewRefresh() }')
-                        elif step == 'retry':
-                            page.locator('[data-key="list|retry"]').click()
-                            hold_focus()
-                        elif step == 'approve':
-                            page.locator('[data-part="approve"]:visible').first.dispatch_event('click')
-                        elif step == 'focus':
-                            card = page.locator(f'#to-review-jobs article[data-identity="{target}"]') if target else None
-                            choice = rng.choice(('note', 'check', 'no', 'bulk', 'status'))
-                            if choice == 'status' or not card:
-                                page.evaluate('() => { const s = document.querySelector("#to-review-status"); s.tabIndex = -1; s.focus() }')
-                            elif choice == 'bulk':
-                                page.locator('[data-review-bulk="no"]').focus()
-                            else:
-                                card.locator({'note': '[name="reason"]', 'check': '.review-check', 'no': '[data-part="no"]'}[choice]).focus()
-                            hold_focus()
-                        elif step == 'type' and target:
-                            field = page.locator(f'#to-review-jobs article[data-identity="{target}"] [name="reason"]')
-                            field.focus()
-                            page.keyboard.type(rng.choice('xyz'))
-                            notes[target] = field.input_value()
-                            hold_focus()
-                        elif step == 'pick' and target:
-                            box = page.locator(f'#to-review-jobs article[data-identity="{target}"] .review-check')
-                            state = rng.random() < 0.5
-                            box.set_checked(state)
-                            picked[target] = state
-                            hold_focus()
-                        elif step == 'skip' and target:
-                            before = len(server['saves'])
-                            page.locator(f'#to-review-jobs article[data-identity="{target}"] [data-part="no"]').dispatch_event('click')
-                        elif step == 'bulk':
-                            page.locator('[data-review-bulk="no"]').dispatch_event('click')
-                        elif step == 'read' and server['reads']:
-                            step = release_read()
-                        elif step == 'save' and server['saves']:
-                            step = release_save()
-                        elif step == 'filter' and server['filters']:
-                            step = release_filter()
-                    except Exception as error:  # a step whose target vanished is skipped, never counted
-                        step += ' (skipped: ' + type(error).__name__ + ')'
+                    card = f'#to-review-jobs article[data-identity="{target}"]'
+                    if step == 'refresh':
+                        page.evaluate('() => { pcReviewRefresh() }')
+                    elif step == 'retry':
+                        page.locator('[data-key="list|retry"]').click()
+                        hold_focus()
+                    elif step in ('approve', 'reject', 'undo', 'restore'):
+                        one(f'[data-part="{step}"]').first.dispatch_event('click')
+                    elif step == 'focus':
+                        choice = rng.choice(('note', 'check', 'no', 'bulk', 'status', 'bulknote'))
+                        if choice == 'status' or not target and choice in ('note', 'check', 'no'):
+                            page.evaluate('() => { const s = document.querySelector("#to-review-status"); s.tabIndex = -1; s.focus() }')
+                        elif choice == 'bulk':
+                            if one('[data-review-bulk="no"]').count():
+                                one('[data-review-bulk="no"]').focus()
+                        elif choice == 'bulknote':
+                            if one('#to-review-note').count():
+                                one('#to-review-note').focus()
+                        else:
+                            page.locator(card).locator({'note': '[name="reason"]', 'check': '.review-check',
+                                                        'no': '[data-part="no"]'}[choice]).focus()
+                        hold_focus()
+                    elif step == 'type' and target:
+                        page.locator(card).locator('[name="reason"]').focus()
+                        char = rng.choice('xyz')
+                        page.keyboard.type(char)
+                        if not state['cards'][[c['id'] for c in state['cards']].index(target)]['ro']:
+                            notes[target] = notes.get(target, '') + char
+                        hold_focus()
+                    elif step == 'bulknote' and one('#to-review-note').count():
+                        one('#to-review-note').focus()
+                        char = rng.choice('xyz')
+                        page.keyboard.type(char)
+                        if not state['bulkRo']:
+                            server['bulk_note'] += char
+                        hold_focus()
+                    elif step == 'pick' and target:
+                        page.locator(card).locator('.review-check').dispatch_event('click')
+                        picked[target] = not picked.get(target, False)
+                    elif step == 'skip' and target:
+                        page.locator(card).locator('[data-part="no"]').dispatch_event('click')
+                    elif step == 'add' and target:
+                        page.locator(card).locator('[data-part="yes"]').dispatch_event('click')
+                    elif step == 'bulk':
+                        page.locator('[data-review-bulk="no"]').dispatch_event('click')
+                    elif step == 'bulkadd':
+                        page.locator('[data-review-bulk="yes"]').dispatch_event('click')
+                    elif step == 'read' and server['reads']:
+                        step = release_read()
+                    elif step == 'save' and server['saves']:
+                        step = release_save()
                     log.append(step)
                     settle()
+                    print('STEP', step, view()['status'][:90], dict(floor=server['floor'], behind=server['behind'], drawn=server['drawn']), [(i[0], i[4]) for i in server['saves']], [r[2] for r in server['reads']]) if os.environ.get('CHQ_REVIEW_STRESS_TRACE') else None
                     check(step)
-                # Drain everything; the screen must end up matching the server.
-                for _ in range(60):
-                    if server['filters']:
-                        release_filter()
-                    elif server['saves']:
-                        server['saves'].pop(0)[0].fulfill(json=dict(ok=True, answered=0))
+                # Drain everything with good replies; the screen must end up matching the server as it is,
+                # with no forced refresh to hide a wrong one.
+                for _ in range(120):
+                    state = view()
+                    if server['saves']:
+                        release_save('ok' if server['saves'][0][0] != 'answer' else 'lost')
                     elif server['reads']:
                         route, body, clock = server['reads'].pop(0)
                         route.fulfill(json=body)
+                    elif state['retry']:
+                        page.locator('[data-key="list|retry"]').click()
                     else:
-                        page.wait_for_timeout(80)
-                        if not (server['reads'] or server['saves'] or server['filters']):
-                            page.evaluate('() => { pcReviewRefresh() }')
-                            page.wait_for_timeout(80)
-                            if not server['reads']:
-                                break
+                        page.wait_for_timeout(100)
+                        if not (server['reads'] or server['saves']):
+                            break
                     settle()
-                server['live'] = False
-                page.evaluate('() => { pcReviewRefresh() }')
-                page.wait_for_timeout(300)
-                open_now = sorted(c['id'] for c in view()['cards'] if c['open'])
-                self.assertEqual(open_now, sorted(n for n in names if n not in server['committed']),
+                    check('drain')
+                state = view()
+                self.assertFalse(state['retry'], f'seed {seed} ended on the failure screen; steps: {log}')
+                open_now = sorted(c['id'] for c in state['cards'] if c['open'])
+                self.assertEqual(open_now, sorted(n for n in names if n not in server['committed']) +
+                                 (['Eve'] if server['restored'] and 'Eve' not in server['committed'] else []),
                                  f'seed {seed} ended with a screen that does not match the server; steps: {log}')
+                buttons = page.evaluate('''() => [...document.querySelectorAll('[data-part=approve],[data-part=reject],[data-part=undo],[data-part=restore]')]
+                    .map(b => b.dataset.part)''')
+                expected = {'suggested': ['approve', 'reject'], 'approved': ['undo'], 'rejected': []}[server['filter']]
+                self.assertEqual(sorted(b for b in buttons if b != 'restore'), sorted(expected),
+                                 f'seed {seed}: filter buttons do not match the server; steps: {log}')
+                self.assertEqual('restore' in buttons, not server['restored'], f'seed {seed}: restore button; steps: {log}')
                 browser.close()
 
-    def test_review_counterexamples_from_review_of_2c7294f_browser(self):
-        # CHQ-109: a batch note is used once, a read cannot draw over a save that is out, evidence-only visa text is neutral.
+    def test_review_screen_shows_exactly_what_each_row_field_says_browser(self):
+        # CHQ-109: render contract. For every field of the handoff contract the card shows what the row says,
+        # labelled only by the engine's own labels, and nothing the row does not say.
         from playwright.sync_api import expect, sync_playwright
 
+        visa, moving = 'Visa or work-permit wording from the posting', 'Relocation wording from the posting'
+        # What only a row field may bring onto the card; each must be absent from a card whose row lacks the field.
+        labels = (visa, moving, 'Relocation status:', 'Open evidence link', 'Fit check', 'Search agent',
+                  'date not confirmed', 'Sponsor-token', 'Repost-token', 'Foreign review', 'Home review')
+        each = {
+            'sponsorship_note': (dict(sponsorship_note='Sponsor-token note'), ['Sponsor-token note']),
+            'visa_reasons': (dict(visa_reasons=[['kind-v', 'Visa-excerpt', 'field-v'], ['kind-w', 'Visa-two', 'field-w']]),
+                             ['kind-v (field-v) · Visa-excerpt', 'kind-w (field-w) · Visa-two',
+                              visa]),
+            'visa_evidence': (dict(visa_evidence='Evidence-only visa words'),
+                              ['Evidence-only visa words', visa]),
+            'no_kind': (dict(visa_reasons=[['', 'No-kind excerpt', 'field-x']]), ['No-kind excerpt', visa]),
+            'relocation_reasons': (dict(relocation_reasons=[['kind-r', 'Reloc-excerpt', 'field-r']]),
+                                   ['kind-r (field-r) · Reloc-excerpt', moving]),
+            'relocation_status': (dict(relocation_status='status-token'), ['Relocation status: status-token']),
+            'queue': (dict(queue='foreign'), ['Foreign review']),
+            'evidence_url': (dict(evidence_url='https://example.com/evidence-token'), ['Open evidence link']),
+            'eligibility': (dict(eligibility=dict(outcome='needs_review', reason='Reason-token', evidence='Quote-token')),
+                            ['Eligibility needs review', 'Reason-token', 'Quote-token']),
+            'date': (dict(date_confirmed=False, date_note='Date-token note'), ['Date-token note', 'date not confirmed']),
+            'fit': (dict(fit_check='fit', fit_reason='Fit-token'), ['Fit check', 'Fit-token']),
+            'agent': (dict(agent_reason='Agent-token'), ['Search agent', 'Agent-token']),
+            'repost': (dict(repost_note='Repost-token'), ['Repost-token']),
+            'place_evidence': (dict(place_evidence=[['kind', 'Place-evidence-token', 'field']]), []),
+        }
+        # Wording that would be the queue's own judgment; a row can only bring it in through its own strings.
+        judging = ('support', 'declin', 'offered', 'restrict', 'ineligible', 'refus', 'sponsor')
+        names = ['Bare'] + list(each)
         with sync_playwright() as p:
-            browser, page, state, held, card = self.review_queue(p, ('Alpha', 'Bravo'))
+            browser, page, state, held, card = self.review_queue(p, names)
+            for row in state['rows']:
+                row['identity'] = 'id-' + row['identity']
+                if row['title'] in each:
+                    row.update(each[row['title']][0])
             page.locator('#to-review-tab').click()
-            expect(card('Bravo')).to_be_visible()
-            bulk, note = page.locator('[data-review-bulk="no"]'), page.locator('#to-review-note')
-
-            # The note typed for one bulk Skip is not sent with the next one.
-            card('Alpha').locator('.review-check').check()
-            note.fill('only about Alpha')
-            bulk.click()
-            save = held('saves')
-            self.assertEqual(save.request.post_data_json['reason'], 'only about Alpha')
-            save.fulfill(json=dict(ok=True, answered=1))
-            expect(card('Alpha').locator('.review-result')).to_be_visible()
-            expect(note).to_have_value('')
-            card('Bravo').locator('.review-check').check()
-            bulk.click()
-            save = held('saves')
-            self.assertEqual(save.request.post_data_json['reason'], '')
-
-            # A list read that sees the committed answer first cannot remove the card the reply is about to confirm.
-            state['hold'] = True
-            page.evaluate('() => { pcReviewRefresh() }')
-            read = held('reads')
-            state['hold'] = False
-            state['rows'] = state['rows'][2:]
-            read.fulfill(json=self.listed(state['rows']))
-            page.wait_for_timeout(200)
-            save.fulfill(json=dict(ok=True, answered=1))
-            expect(card('Bravo').locator('.chip')).to_have_text('Skipped')
-            expect(card('Bravo').locator('.review-result')).to_be_visible()
-            expect(page.locator('#to-review-status')).to_contain_text('1 answer saved.')
-
-            # Visa evidence with no reasons is never headed as support.
-            state['rows'] = [dict(identity='Cara', title='Cara', company='Example Company', link='https://example.com/Cara',
-                                  place_text='Elsewhereland', posted_on='2026-01-05', found_by='Employer website',
-                                  repost_note='', source_link='', pending_yes=False,
-                                  visa_evidence='Must already hold a work permit')]
-            page.evaluate('() => { pcReviewRefresh() }')
-            expect(card('Cara')).to_contain_text('Visa or work-permit statements')
-            expect(card('Cara')).not_to_contain_text('work-permit support')
+            page.locator('#to-review-jobs article').first.wait_for()
+            bare = card('id-Bare').inner_text().lower()
+            for word in ('wording from the posting', 'relocation', 'sponsor', 'home review', 'foreign review',
+                         'supporting source', 'fit check', 'search agent', 'date not confirmed', 'repost'):
+                self.assertNotIn(word, bare, f'a bare row shows {word!r}')
+            for word in judging:
+                self.assertNotIn(word, bare, f'a bare row shows the judging word {word!r}')
+            for name, (update, shown) in each.items():
+                box = card('id-' + name)
+                text = box.inner_text()
+                for part in shown:
+                    self.assertIn(part, text, f'{name}: {part!r} is not shown')
+                own = ' '.join(str(v) for v in update.values()).lower()
+                for label in labels:
+                    if not any(label in part for part in shown) and label.lower() not in own:
+                        self.assertNotIn(label.lower(), text.lower(), f'{name} shows another field\'s {label!r}')
+                for word in judging:
+                    if word in text.lower():
+                        self.assertIn(word, own, f'{name}: the queue added the word {word!r}')
+                self.assertNotIn('Place-evidence-token', text)
+                self.assertNotIn('id-' + name, text)
+            expect(card('id-evidence_url').get_by_role('link', name='Open evidence link')).to_have_attribute(
+                'href', 'https://example.com/evidence-token')
+            expect(card('id-Bare').get_by_role('link', name='Open posting')).to_have_attribute(
+                'href', 'https://example.com/Bare')
+            # The kind label is the engine's: a row with no kind shows no label at all.
+            self.assertNotIn('()', card('id-no_kind').inner_text())
+            self.assertNotIn('field-x', card('id-no_kind').inner_text())
             browser.close()
 
     def test_posting_review_uses_evidence_titles_and_legacy_source_labels_browser(self):
