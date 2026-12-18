@@ -277,93 +277,194 @@ const REVIEW_FILTERS={
 const REVIEW_FIT_LABELS={fit:'Fit',stretch:'Stretch',not_checked:'Not checked yet',out_of_reach:'Out of reach'};
 
 let PC_REVIEW_AGENT='';
-function pcReviewCount(message=''){
+/* Who may draw, so that a late reply can never overwrite newer state:
+   read: only the newest list read draws; a superseded one returns having touched nothing.
+   write: counts save replies; a read that was in flight across one is read again.
+   saving: one save at a time. notice: the last confirmed outcome, kept until a list shows it.
+   drafts, picked, answered: what the user typed, selected and was told, by job, so a redraw keeps it. */
+const PC_REVIEW={read:0,reading:false,write:0,saving:false,data:null,notice:'',heading:0,
+ drafts:new Map(),picked:new Set(),answered:new Map()};
+
+function pcReviewCount(){
+ const message=PC_REVIEW.notice;
+ if(!PC_REVIEW.reading)PC_REVIEW.notice='';
  const left=$('#to-review-jobs').querySelectorAll('article:not([data-answered])').length;
  $('#to-review-status').textContent=(message?message+' ':'')+(left===1?'1 job left to review.':left+' jobs left to review.')+PC_REVIEW_AGENT;
  $('#to-review-bulk').hidden=!left;
 }
 
-/* The one place a card's state and date certainty are worded: open, pending and answered.
-   The list carries no eligibility verdict, so no state may claim one. */
+/* aria-disabled rather than disabled: a disabled button drops keyboard focus. */
+function pcReviewLock(){
+ for(const button of $('#v-to-review').querySelectorAll('button')){
+  if(PC_REVIEW.saving)button.setAttribute('aria-disabled','true');else button.removeAttribute('aria-disabled');
+ }
+}
+
+/* Every control that a redraw replaces carries data-key, so the user can be put back on it. */
+function pcReviewKeys(box,owner){
+ for(const element of box.querySelectorAll('[data-part]'))element.dataset.key=owner+'|'+element.dataset.part;
+}
+function pcReviewHeld(){
+ const at=document.activeElement;
+ if(!$('#v-to-review').contains(at)||!at.dataset.key)return null;
+ return {key:at.dataset.key,start:at.selectionStart,end:at.selectionEnd};
+}
+function pcReviewFocusStatus(){const status=$('#to-review-status');status.tabIndex=-1;status.focus()}
+function pcReviewRestore(held){
+ if(!held||document.activeElement!==document.body)return;
+ const find=key=>Array.from($('#v-to-review').querySelectorAll('[data-key]')).find(element=>element.dataset.key===key);
+ const target=find(held.key)||find(held.key.slice(0,held.key.lastIndexOf('|'))+'|result');
+ if(!target||target.disabled||target.hidden)return pcReviewFocusStatus();
+ target.focus();
+ if(held.start!=null&&target.setSelectionRange)target.setSelectionRange(held.start,held.end);
+}
+
+const PC_ELIGIBILITY={eligible:['g','Eligible'],needs_review:['a','Eligibility needs review'],
+ likely_ineligible:['r','Likely ineligible']};
+
+/* The one place a card's state, date certainty, eligibility and result are worded.
+   Eligibility is only what the row says; with no verdict, no state may claim one. */
 function pcReviewState(job,answer){
- const unsure=job.date_confirmed===false;
+ const unsure=job.date_confirmed===false,found=job.eligibility||{};
+ const known=Object.hasOwn(PC_ELIGIBILITY,found.outcome);
+ const [verdictTone,verdict]=known?PC_ELIGIBILITY[found.outcome]:['','Eligibility not confirmed'];
  const [tone,chip,note]=answer==='yes'?['g','In tracker','']:answer==='no'?['','Skipped','']:
   job.pending_yes?['a','Save not finished','Adding this job was started but not completed. It may already be in your tracker. Finish adding it; no second entry is created.']:
-  unsure?['a','Needs review','']:['','Eligibility not confirmed',''];
+  unsure?['a','Needs review','']:[verdictTone,verdict,''];
  return {tone,chip,
   noteTone:unsure||(!answer&&job.pending_yes)?'a':'',
   note:[note,unsure?(job.date_note||'Date not confirmed by employer')+'.':'',
    answer?'':'Check location and work authorization in the posting.'].filter(Boolean).join(' '),
-  posted:`Posted <time datetime="${esc(job.posted_on)}">${esc(job.posted_on)}</time>${unsure?' (date not confirmed)':''}`};
+  posted:`Posted <time datetime="${esc(job.posted_on)}">${esc(job.posted_on)}</time>${unsure?' (date not confirmed)':''}`,
+  eligibility:chip!==verdict||known&&(found.reason||found.evidence)?{label:verdict,reason:known?found.reason||'':'',evidence:known?found.evidence||'':''}:null,
+  result:answer==='yes'?'In your tracker.':answer==='no'?
+   'Skipped. Skipping adds nothing to your tracker, and it won’t be listed for review again.':''};
 }
 
-/* Keep an answered job where it was, with its outcome in place of the actions. */
-function pcReviewResolve(identities,choice,note,free){
- let first=null,take=free();
- for(const card of $('#to-review-jobs').querySelectorAll('article')){
+/* Relocation, visa and sponsorship facts exactly as the row carries them. */
+function pcReviewSupport(job){
+ const list=rows=>(Array.isArray(rows)?rows:[]).map(([kind,excerpt,field])=>
+  `${esc(kind)} (${esc(field)}) · ${esc(excerpt)}`).join('<br>');
+ const visa=list(job.visa_reasons)||esc(job.visa_evidence||''),relocation=list(job.relocation_reasons);
+ return `${job.sponsorship_note?`<p>${esc(job.sponsorship_note)}</p>`:''}
+  ${visa?`<p><strong>Visa or work-permit support</strong><br>${visa}</p>`:''}
+  ${relocation?`<p><strong>Relocation assistance${job.relocation_status==='unknown'?' (needs human check)':''}</strong><br>${relocation}</p>`:''}`;
+}
+
+/* One builder for open, pending and answered cards. */
+function pcReviewCard(job){
+ const answer=PC_REVIEW.answered.get(job.identity),view=pcReviewState(job,answer);
+ const card=document.createElement('article');
+ card.className='review-posting';
+ card.dataset.identity=job.identity;
+ if(job.pending_yes)card.dataset.pending='';
+ if(answer)card.dataset.answered=answer;
+ card.reviewJob=job;
+ const link=pcExactLink(job.link),source=pcExactLink(job.source_link),evidence=pcExactLink(job.evidence_url);
+ const found=esc(job.found_by || 'Employer search'),heading='review-job-'+PC_REVIEW.heading++;
+ const queue=job.queue==='foreign'?'Foreign review':job.queue==='home'?'Home review':'';
+ const verdict=view.eligibility;
+ const outside=(href,text,part)=>`<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" data-part="${part}">${text} <span class="sr">(opens a new tab)</span></a>`;
+ card.innerHTML=`<div class="review-head"><h2 id="${heading}">${esc(job.title)} · ${esc(job.company)}</h2>
+   <span class="chip ${view.tone}">${view.chip}</span></div>
+  <p>${queue?`<strong>${queue}</strong> · `:''}${esc(job.place_text || 'Location not stated')} · ${view.posted}</p>
+  ${view.note?`<p class="review-state-note ${view.noteTone}">${esc(view.note)}</p>`:''}
+  ${verdict?`<div class="review-eligibility"><p><strong>${verdict.label}</strong>${verdict.reason?' · '+esc(verdict.reason):''}</p>${
+   verdict.evidence?`<blockquote>${esc(verdict.evidence)}</blockquote>`:''}</div>`:''}
+  <ul class="review-why" aria-label="Why this job is here">
+   <li>Found by ${source?`<a href="${esc(source)}" target="_blank" rel="noopener noreferrer" data-part="source">${found}</a>`:esc(job.found_by || 'Employer search')}${job.pending_yes?'.':'; the title matches a role in your profile.'}</li>
+   ${job.agent_reason?`<li>Search agent’s reason: ${esc(job.agent_reason)}</li>`:''}
+   ${job.fit_check?`<li>Fit check: <strong>${esc(REVIEW_FIT_LABELS[job.fit_check])}</strong>${job.fit_check==='not_checked'?'':' · '+esc(job.fit_reason)}</li>`:''}
+   ${job.repost_note?`<li>${esc(job.repost_note)}</li>`:''}
+  </ul>
+  ${pcReviewSupport(job)}
+  ${link||evidence&&evidence!==link?`<p class="review-links">${link?outside(link,'Open posting','open'):''}
+   ${evidence&&evidence!==link?outside(evidence,'Open supporting source','evidence'):''}</p>`:''}
+  ${answer?'':`<label class="review-select"><input type="checkbox" class="review-check" data-part="check"> Select<span class="sr"> ${esc(job.title)} at ${esc(job.company)} for a bulk action</span></label>
+  <form class="review-actions">
+   <label>Note if you skip (optional) <input class="inp" name="reason" maxlength="500" data-part="note"></label>
+   <button class="btn" type="submit" value="yes" aria-describedby="${heading}" data-part="yes">${job.pending_yes?'Finish adding':'Add to tracker'}</button>
+   <button class="btn ghost" type="submit" value="no" aria-describedby="${heading}" data-part="no" ${job.pending_yes?'disabled':''}>Skip</button>
+  </form>`}
+  <p class="review-result" tabindex="-1" data-part="result" ${answer?'':'hidden'}>${view.result}</p>`;
+ pcReviewKeys(card,job.identity);
+ if(answer)return card;
+ const form=card.querySelector('form'),check=card.querySelector('.review-check');
+ check.value=job.identity;
+ check.checked=PC_REVIEW.picked.has(job.identity);
+ check.onchange=()=>{PC_REVIEW.picked[check.checked?'add':'delete'](job.identity)};
+ form.elements.reason.value=PC_REVIEW.drafts.get(job.identity)||'';
+ form.elements.reason.oninput=()=>{PC_REVIEW.drafts.set(job.identity,form.elements.reason.value)};
+ // Enter in the note must not pick an answer for the owner.
+ form.elements.reason.onkeydown=event=>{if(event.key==='Enter')event.preventDefault()};
+ form.onsubmit=event=>{
+  event.preventDefault();
+  if(!event.submitter)return;
+  const choice=event.submitter.value;
+  pcReviewSave('answer',{choice,identities:[job.identity],reason:choice==='no'?form.elements.reason.value.trim():''});
+ };
+ return card;
+}
+
+/* A fully confirmed answer: redraw those cards where they are. */
+function pcReviewAnswered(identities,choice,pressed){
+ const jobs=$('#to-review-jobs'),at=document.activeElement,held=pcReviewHeld();
+ let first=null,own=null;
+ for(const identity of identities){
+  PC_REVIEW.answered.set(identity,choice);
+  PC_REVIEW.drafts.delete(identity);
+  PC_REVIEW.picked.delete(identity);
+ }
+ for(const card of Array.from(jobs.querySelectorAll('article[data-identity]'))){
   if(!identities.includes(card.dataset.identity))continue;
-  card.dataset.answered=choice;
-  // Focus inside a form about to be removed moves to that card's result.
-  take=take||card.querySelector('form').contains(document.activeElement);
-  card.querySelector('form').remove();
-  card.querySelector('.review-select').remove();
-  const view=pcReviewState(card.reviewJob,choice);
-  const chip=card.querySelector('.chip'),note=card.querySelector('.review-state-note');
-  chip.className='chip '+view.tone;
-  chip.textContent=view.chip;
-  if(view.note){note.className='review-state-note '+view.noteTone;note.textContent=view.note}
-  else note.remove();
-  const result=card.querySelector('.review-result');
-  result.textContent=choice==='yes'?'In your tracker.':
-   'Skipped. Skipping adds nothing to your tracker, and it won’t be listed for review again.';
-  result.hidden=false;
+  // The answer removes the form and the checkbox; focus on either moves to that card's result.
+  const mine=card.contains(at)&&!!at.closest('form,.review-select');
+  const next=pcReviewCard(card.reviewJob);
+  card.replaceWith(next);
+  const result=next.querySelector('.review-result');
+  if(mine)own=result;
   first=first||result;
  }
- pcReviewCount((identities.length===1?'1 answer saved.':identities.length+' answers saved.')+note);
- if(take)first?.focus();
+ pcReviewCount();
+ pcReviewLock();
+ // Otherwise only someone still on the button they pressed is moved; anyone who went elsewhere stays there.
+ if(own)own.focus();
+ else if(at===pressed||at===document.body)first?.focus();
+ else pcReviewRestore(held);
 }
 
 async function pcReviewSave(path,payload,note=''){
- const status=$('#to-review-status'),section=$('#v-to-review');
- const disabled=Array.from(section.querySelectorAll('button:not([disabled])'));
- disabled.forEach(button=>button.disabled=true);
- // A reply must not pull focus back from somewhere the user has since moved to.
- const origin=document.activeElement;
- const free=()=>[document.body,origin,null].includes(document.activeElement);
- const focusStatus=()=>{if(free()){status.tabIndex=-1;status.focus()}};
- // A redraw after a failed or partial answer must not lose typed notes.
- const redraw=async message=>{
-  const notes=new Map(Array.from(section.querySelectorAll('article[data-identity]'),
-   card=>[card.dataset.identity,card.querySelector('[name="reason"]')?.value||'']));
-  const bulkNote=$('#to-review-note').value;
-  await pcReviewRefresh(message);
-  $('#to-review-note').value=bulkNote;
-  for(const card of section.querySelectorAll('article[data-identity]')){
-   const input=card.querySelector('[name="reason"]');
-   if(input)input.value=notes.get(card.dataset.identity)||'';
-  }
-  focusStatus();
- };
+ if(PC_REVIEW.saving)return;
+ const pressed=document.activeElement?.tagName==='BUTTON'?document.activeElement:document.body;
+ const from={element:pressed,key:pressed.dataset.key};
+ PC_REVIEW.saving=true;
+ pcReviewLock();
+ let result,failure=null;
  try{
-  const result=await pcFetch('/api/to-review/'+path,{method:'POST',headers:{'Content-Type':'application/json'},
+  result=await pcFetch('/api/to-review/'+path,{method:'POST',headers:{'Content-Type':'application/json'},
    body:JSON.stringify(payload)});
-  // The bulk buttons are not redrawn, so re-enable them on success too.
-  disabled.forEach(button=>button.disabled=false);
-  if(path!=='answer'){
-   await pcReviewRefresh(path==='restore'?'Job restored to review.':'Filter choice saved.');
-   focusStatus();
-  }else if(result.answered===payload.identities.length){
-   pcReviewResolve(payload.identities,payload.choice,note,free);
-  }else{
-   // Another tab or an earlier try answered some of these, possibly differently.
-   await redraw((result.answered?`${result.answered} of ${payload.identities.length} answers saved; the rest were already answered.`:
-    'Already answered earlier. Nothing changed.')+note);
+ }catch(error){failure=error}
+ PC_REVIEW.saving=false;
+ // Any list read still in flight may predate this save.
+ PC_REVIEW.write++;
+ pcReviewLock();
+ if(path!=='answer'){
+  if(failure){
+   if(PC_REVIEW.reading)PC_REVIEW.notice=failure.message;else $('#to-review-status').textContent=failure.message;
+   return;
   }
- }catch(error){
-  disabled.forEach(button=>button.disabled=false);
-  if(path==='answer')await redraw('Couldn’t confirm that save: '+error.message);
-  else status.textContent=error.message;
+  PC_REVIEW.notice=path==='restore'?'Job restored to review.':'Filter choice saved.';
+ }else if(failure){
+  PC_REVIEW.notice='Couldn’t confirm that save: '+failure.message+note;
+ }else if(result.answered===payload.identities.length){
+  PC_REVIEW.notice=(result.answered===1?'1 answer saved.':result.answered+' answers saved.')+note;
+  if(PC_REVIEW.data)return pcReviewAnswered(payload.identities,payload.choice,pressed);
+ }else{
+  // Another tab or an earlier try answered some of these, possibly differently.
+  PC_REVIEW.notice=(result.answered?`${result.answered} of ${payload.identities.length} answers saved; the rest were already answered.`:
+   'Already answered earlier. Nothing changed.')+note;
  }
+ return pcReviewRefresh(from);
 }
 
 const SOURCE_STATES={blocked:'Blocked',unavailable:'Unavailable',incomplete:'Not fully read',quiet:'Quiet',ok:'Read'};
@@ -385,133 +486,119 @@ function pcSourceHealth(sources){
    esc(source.state==='quiet'?'reached, no postings.':source.state==='ok'?source.found+' found.':source.reason)}</li>`).join('')}</ul>`;
 }
 
-let PC_REVIEW_LOAD=0;
-async function pcReviewRefresh(message=''){
- // Only the newest load may draw: an older reply can arrive after it.
- const load=++PC_REVIEW_LOAD;
- const status=$('#to-review-status'),jobs=$('#to-review-jobs'),bulk=$('#to-review-bulk');
- const filters=$('#to-review-filters'),suggestions=$('#to-review-suggestions');
- const filtered=$('#to-review-filtered'),filteredJobs=$('#to-review-filtered-jobs');
+/* Read the list and draw it. `from` is the button a save was pressed on: only the read that shows the
+   outcome may move focus to it, and only if the user is still there. */
+async function pcReviewRefresh(from=null){
+ const load=++PC_REVIEW.read;
+ const status=$('#to-review-status'),jobs=$('#to-review-jobs');
+ PC_REVIEW.reading=true;
  status.textContent='Loading jobs…';
  jobs.setAttribute('aria-busy','true');
+ let data,failure,seen;
+ do{
+  seen=PC_REVIEW.write;
+  data=failure=null;
+  try{data=await pcFetch('/api/to-review')}catch(error){failure=error}
+  if(load!==PC_REVIEW.read)return;
+ }while(seen!==PC_REVIEW.write);
+ PC_REVIEW.reading=false;
+ const at=document.activeElement,held=pcReviewHeld();
+ const follow=from&&(at===from.element||at===document.body||!!from.key&&at.dataset.key===from.key);
  try{
-  const data=await pcFetch('/api/to-review');
-  if(load!==PC_REVIEW_LOAD)return;
-  PC_REVIEW_AGENT=data.agent_status?' Search agent: '+data.agent_status:'';
-  pcSourceHealth(data.sources||[]);
-  jobs.replaceChildren();
-  suggestions.replaceChildren();
-  filters.hidden=!data.suggestions.length;
-  $('#to-review-note').value='';
-  for(const [index,job] of data.jobs.entries()){
-   const card=document.createElement('article');
-   card.className='review-posting';
-   card.dataset.identity=job.identity;
-   if(job.pending_yes)card.dataset.pending='';
-   const link=pcExactLink(job.link);
-   const source=pcExactLink(job.source_link);
-   const heading='review-job-'+index;
-   const view=pcReviewState(job);
-   card.reviewJob=job;
-   card.innerHTML=`<div class="review-head"><h2 id="${heading}">${esc(job.title)} · ${esc(job.company)}</h2>
-     <span class="chip ${view.tone}">${view.chip}</span></div>
-    <p>${esc(job.place_text || 'Location not stated')} · ${view.posted}</p>
-    <p class="review-state-note ${view.noteTone}">${esc(view.note)}</p>
-    <ul class="review-why" aria-label="Why this job is here">
-     <li>Found by ${source?`<a href="${esc(source)}" target="_blank" rel="noopener noreferrer">${esc(job.found_by || 'Employer search')}</a>`:esc(job.found_by || 'Employer search')}${job.pending_yes?'.':'; the title matches a role in your profile.'}</li>
-     ${job.agent_reason?`<li>Search agent’s reason: ${esc(job.agent_reason)}</li>`:''}
-     ${job.fit_check?`<li>Fit check: <strong>${esc(REVIEW_FIT_LABELS[job.fit_check])}</strong>${job.fit_check==='not_checked'?'':' · '+esc(job.fit_reason)}</li>`:''}
-     ${job.repost_note?`<li>${esc(job.repost_note)}</li>`:''}
-    </ul>
-    ${link?`<p><a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Open posting <span class="sr">(opens a new tab)</span></a></p>`:''}
-    <label class="review-select"><input type="checkbox" class="review-check"> Select<span class="sr"> ${esc(job.title)} at ${esc(job.company)} for a bulk action</span></label>
-    <form class="review-actions">
-     <label>Note if you skip (optional) <input class="inp" name="reason" maxlength="500"></label>
-     <button class="btn" type="submit" value="yes" aria-describedby="${heading}">${job.pending_yes?'Finish adding':'Add to tracker'}</button>
-     <button class="btn ghost" type="submit" value="no" aria-describedby="${heading}" ${job.pending_yes?'disabled':''}>Skip</button>
-    </form>
-    <p class="review-result" tabindex="-1" hidden></p>`;
-   card.querySelector('.review-check').value=job.identity;
-   const form=card.querySelector('form');
-   // Enter in the note must not pick an answer for the owner.
-   form.elements.reason.onkeydown=event=>{if(event.key==='Enter')event.preventDefault()};
-   form.onsubmit=event=>{
-    event.preventDefault();
-    if(!event.submitter)return;
-    const choice=event.submitter.value;
-    pcReviewSave('answer',{choice,identities:[job.identity],reason:choice==='no'?form.elements.reason.value.trim():''});
-   };
-   jobs.append(card);
+  if(failure)throw failure;
+  pcReviewDraw(data);
+ }catch(error){pcReviewFailed(error)}
+ jobs.removeAttribute('aria-busy');
+ pcReviewLock();
+ if(follow)pcReviewFocusStatus();else pcReviewRestore(held);
+}
+
+function pcReviewFailed(error){
+ const status=$('#to-review-status'),jobs=$('#to-review-jobs');
+ PC_REVIEW.data=null;
+ $('#to-review-filtered').hidden=true;$('#to-review-filtered-jobs').replaceChildren();
+ $('#to-review-bulk').hidden=true;$('#to-review-filters').hidden=true;
+ status.textContent=(PC_REVIEW.notice?PC_REVIEW.notice+' ':'')+'Couldn’t load the review list. '+error.message;
+ const retry=document.createElement('button');
+ retry.type='button';
+ retry.className='btn ghost';
+ retry.textContent='Try again';
+ retry.dataset.key='list|retry';
+ retry.onclick=()=>pcReviewRefresh();
+ jobs.replaceChildren(retry);
+}
+
+function pcReviewDraw(data){
+ const jobs=$('#to-review-jobs');
+ const filters=$('#to-review-filters'),suggestions=$('#to-review-suggestions');
+ const filtered=$('#to-review-filtered'),filteredJobs=$('#to-review-filtered-jobs');
+ PC_REVIEW.data=data;
+ // This list is newer than every answer given so far.
+ PC_REVIEW.answered.clear();
+ PC_REVIEW.picked=new Set(data.jobs.map(job=>job.identity).filter(identity=>PC_REVIEW.picked.has(identity)));
+ PC_REVIEW_AGENT=data.agent_status?' Search agent: '+data.agent_status:'';
+ pcSourceHealth(data.sources||[]);
+ const health=$('#to-review-sources summary');
+ if(health)health.dataset.key='list|sources';
+ jobs.replaceChildren(...data.jobs.map(pcReviewCard));
+ suggestions.replaceChildren();
+ filters.hidden=!data.suggestions.length;
+ pcReviewCount();
+ if(!data.jobs.length){
+  const empty=document.createElement('p');
+  empty.className='mut';
+  empty.textContent='Nothing to review right now. New matches appear here after a search.';
+  jobs.append(empty);
+ }
+ const dropped=data.filtered_out||[];
+ filtered.querySelector('summary').textContent=`Filtered out (${dropped.length})`;
+ filteredJobs.replaceChildren();
+ for(const job of dropped){
+  const card=document.createElement('article');
+  card.className='review-posting';
+  const link=pcExactLink(job.link);
+  card.innerHTML=`<h2>${esc(job.title)} · ${esc(job.company)}</h2>
+   <p>${job.fit_check==='out_of_reach'?'<strong>Out of reach</strong> · ':''}${esc(job.reason)}</p>
+   ${link?`<p><a href="${esc(link)}" target="_blank" rel="noopener noreferrer" data-part="open">Open posting <span class="sr">(opens a new tab)</span></a></p>`:''}`;
+  if(job.fit_check==='out_of_reach'){
+   const restore=document.createElement('button');
+   restore.className='btn ghost';
+   restore.type='button';
+   restore.textContent='Restore to review';
+   restore.dataset.part='restore';
+   restore.onclick=()=>pcReviewSave('restore',{identity:job.identity});
+   card.append(restore);
   }
-  pcReviewCount(message);
-  if(!data.jobs.length){
-   const empty=document.createElement('p');
-   empty.className='mut';
-   empty.textContent='Nothing to review right now. New matches appear here after a search.';
-   jobs.append(empty);
+  pcReviewKeys(card,'filtered:'+(job.identity||job.link));
+  filteredJobs.append(card);
+ }
+ filtered.hidden=false;
+ for(const filter of data.suggestions){
+  const card=document.createElement('article');
+  card.className='review-posting';
+  const heading=document.createElement('h3'),reason=document.createElement('p'),actions=document.createElement('div');
+  heading.textContent=(REVIEW_FILTERS[filter.kind]||filter.kind)+': '+filter.value;
+  reason.textContent=filter.why;
+  actions.className='review-actions';
+  const buttons=filter.state==='approved'?[['undo','Undo approval']]:[['approve','Approve'],['reject','Reject']];
+  for(const [action,label] of buttons){
+   const button=document.createElement('button');
+   button.type='button';
+   button.className='btn ghost';
+   button.textContent=label;
+   button.dataset.part=action;
+   button.onclick=()=>pcReviewSave('filter',{id:filter.id,action});
+   actions.append(button);
   }
-  const dropped=data.filtered_out||[];
-  filtered.querySelector('summary').textContent=`Filtered out (${dropped.length})`;
-  filteredJobs.replaceChildren();
-  for(const job of dropped){
-   const card=document.createElement('article');
-   card.className='review-posting';
-   const link=pcExactLink(job.link);
-   card.innerHTML=`<h2>${esc(job.title)} · ${esc(job.company)}</h2>
-    <p>${job.fit_check==='out_of_reach'?'<strong>Out of reach</strong> · ':''}${esc(job.reason)}</p>
-    ${link?`<p><a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Open posting <span class="sr">(opens a new tab)</span></a></p>`:''}`;
-   if(job.fit_check==='out_of_reach'){
-    const restore=document.createElement('button');
-    restore.className='btn ghost';
-    restore.type='button';
-    restore.textContent='Restore to review';
-    restore.onclick=()=>pcReviewSave('restore',{identity:job.identity});
-    card.append(restore);
-   }
-   filteredJobs.append(card);
-  }
-  filtered.hidden=false;
-  for(const filter of data.suggestions){
-   const card=document.createElement('article');
-   card.className='review-posting';
-   const heading=document.createElement('h3'),reason=document.createElement('p'),actions=document.createElement('div');
-   heading.textContent=(REVIEW_FILTERS[filter.kind]||filter.kind)+': '+filter.value;
-   reason.textContent=filter.why;
-   actions.className='review-actions';
-   const buttons=filter.state==='approved'?[['undo','Undo approval']]:[['approve','Approve'],['reject','Reject']];
-   for(const [action,label] of buttons){
-    const button=document.createElement('button');
-    button.type='button';
-    button.className='btn ghost';
-    button.textContent=label;
-    button.onclick=()=>pcReviewSave('filter',{id:filter.id,action});
-    actions.append(button);
-   }
-   card.append(heading,reason,actions);
-   suggestions.append(card);
-  }
- }catch(error){
-  if(load!==PC_REVIEW_LOAD)return;
-  filtered.hidden=true;filteredJobs.replaceChildren();bulk.hidden=true;filters.hidden=true;
-  status.textContent=(message?message+' ':'')+'Couldn’t load the review list. '+error.message;
-  const retry=document.createElement('button');
-  retry.type='button';
-  retry.className='btn ghost';
-  retry.textContent='Try again';
-  // The redraw removes the focused button, so put focus somewhere useful.
-  retry.onclick=async()=>{
-   await pcReviewRefresh(message);
-   if(document.activeElement!==document.body)return;
-   const again=jobs.querySelector(':scope > button');
-   if(again)again.focus();else{status.tabIndex=-1;status.focus()}
-  };
-  jobs.replaceChildren(retry);
- }finally{if(load===PC_REVIEW_LOAD)jobs.removeAttribute('aria-busy')}
+  card.append(heading,reason,actions);
+  pcReviewKeys(card,'filter:'+filter.id);
+  suggestions.append(card);
+ }
 }
 
 $('#to-review-bulk').addEventListener('click',event=>{
  const choice=event.target.closest('[data-review-bulk]')?.dataset.reviewBulk;
- if(!choice)return;
+ if(!choice||PC_REVIEW.saving)return;
  let identities=Array.from(document.querySelectorAll('.review-check:checked'),input=>input.value);
  if(!identities.length){$('#to-review-status').textContent='Select at least one job first.';return}
  // The server rejects a whole skip that includes a started Add, so leave those out and say so.

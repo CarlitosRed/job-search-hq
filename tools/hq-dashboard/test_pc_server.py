@@ -2815,6 +2815,209 @@ class IntegrationSQLite(Integration):
             self.assertEqual(wrong, [])
             browser.close()
 
+    def review_queue(self, p, names, **extra):
+        """A To review page whose list reads and saves are held or answered by the test."""
+        rows = [dict(identity=name, title=name, company='Example Company', link='https://example.com/' + name,
+                     place_text='Elsewhereland', posted_on='2026-01-05', found_by='Employer website',
+                     repost_note='', source_link='', pending_yes=False, **extra) for name in names]
+        state = dict(rows=rows, hold=False, down=False, reads=[], saves=[])
+
+        def listing(route):
+            if state['hold']:
+                state['reads'].append(route)
+            elif state['down']:
+                route.fulfill(status=503, json=dict(error='Fictional outage.'))
+            else:
+                route.fulfill(json=self.listed(state['rows']))
+
+        self.serve_tls()
+        browser = p.webkit.launch()
+        page = browser.new_page(ignore_https_errors=True)
+        page.route('**/api/to-review', listing)
+        page.route('**/api/to-review/answer', lambda route: state['saves'].append(route))
+        self.browser_login(page)
+
+        def held(kind):
+            for _ in range(100):
+                if state[kind]:
+                    return state[kind].pop(0)
+                page.wait_for_timeout(50)
+            self.fail(kind + ' never arrived')
+
+        def card(name):
+            return page.locator(f'#to-review-jobs article[data-identity="{name}"]')
+
+        return browser, page, state, held, card
+
+    def listed(self, rows):
+        return dict(jobs=rows, remaining=len(rows), suggestions=[],
+                    sources=[dict(state='ok', source='Example board', found=len(rows))])
+
+    def test_review_superseded_requests_touch_nothing_browser(self):
+        """CHQ-109: a late retry or a late post-save reload must not move focus or overwrite newer notes."""
+        from playwright.sync_api import expect, sync_playwright
+
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, ('Alpha', 'Bravo'))
+            expect(page.locator('#to-review-tab')).to_be_enabled()
+            state['down'] = True
+            page.locator('#to-review-tab').click()
+            state.update(down=False, hold=True)
+            page.get_by_role('button', name='Try again').focus()
+            page.keyboard.press('Enter')
+            older = held('reads')
+            state['hold'] = False
+            page.evaluate('() => { pcReviewRefresh() }')
+            note = card('Bravo').locator('[name="reason"]')
+            note.fill('typed in the newer view')
+            older.fulfill(json=self.listed(state['rows']))
+            page.wait_for_timeout(300)
+            expect(note).to_be_focused()
+            expect(note).to_have_value('typed in the newer view')
+
+            # A partial save starts a reload; a newer read overtakes it and the user keeps typing.
+            for name in ('Alpha', 'Bravo'):
+                card(name).locator('.review-check').check()
+            page.locator('[data-review-bulk="no"]').click()
+            save = held('saves')
+            state['hold'] = True
+            save.fulfill(json=dict(ok=True, answered=1))
+            older = held('reads')
+            state['hold'] = False
+            page.evaluate('() => { pcReviewRefresh() }')
+            status = page.locator('#to-review-status')
+            expect(status).to_contain_text('1 of 2 answers saved')
+            note.fill('newer words')
+            older.fulfill(json=self.listed(state['rows']))
+            page.wait_for_timeout(300)
+            expect(note).to_be_focused()
+            expect(note).to_have_value('newer words')
+            expect(status).to_contain_text('1 of 2 answers saved')
+            browser.close()
+
+    def test_review_saves_and_redraws_keep_state_and_focus_browser(self):
+        """CHQ-109: reads that overlap a save cannot revive an answered card; redraws keep the user's place."""
+        from playwright.sync_api import expect, sync_playwright
+
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, ('Alpha', 'Bravo', 'Cara'))
+            page.locator('#to-review-tab').click()
+            expect(card('Cara')).to_be_visible()
+
+            # A redraw keeps the typed note, the cursor, the selection and focus.
+            note = card('Bravo').locator('[name="reason"]')
+            note.fill('keep these words')
+            card('Cara').locator('.review-check').check()
+            page.locator('#to-review-note').fill('bulk words')
+            note.focus()
+            page.evaluate('() => { document.activeElement.setSelectionRange(4, 4); return pcReviewRefresh() }')
+            expect(note).to_be_focused()
+            expect(note).to_have_value('keep these words')
+            self.assertEqual(page.evaluate('() => document.activeElement.selectionStart'), 4)
+            expect(card('Cara').locator('.review-check')).to_be_checked()
+            expect(page.locator('#to-review-note')).to_have_value('bulk words')
+
+            summary = page.locator('#to-review-sources summary')
+            summary.focus()
+            page.evaluate('() => pcReviewRefresh()')
+            expect(summary).to_be_focused()
+
+            # A redraw during a save offers no second answer.
+            card('Alpha').get_by_role('button', name='Skip').focus()
+            page.keyboard.press('Enter')
+            save = held('saves')
+            page.evaluate('() => pcReviewRefresh()')
+            expect(card('Alpha').get_by_role('button', name='Skip')).to_be_focused()
+            expect(card('Alpha').get_by_role('button', name='Skip')).to_have_attribute('aria-disabled', 'true')
+            page.keyboard.press('Enter')
+            page.wait_for_timeout(200)
+            self.assertEqual(state['saves'], [])
+
+            # A read sent before the reply, arriving after it, is read again instead of drawn.
+            state['hold'] = True
+            page.evaluate('() => { pcReviewRefresh() }')
+            stale = held('reads')
+            save.fulfill(json=dict(ok=True, answered=1))
+            expect(card('Alpha').locator('.chip')).to_have_text('Skipped')
+            expect(card('Alpha').locator('.review-result')).to_be_focused()
+            state['hold'] = False
+            before = state['rows']
+            state['rows'] = before[1:]
+            stale.fulfill(json=self.listed(before))
+            expect(page.locator('#to-review-jobs article')).to_have_count(2)
+            expect(card('Alpha')).to_have_count(0)
+            expect(page.locator('#to-review-status')).to_contain_text('1 answer saved.')
+            expect(page.locator('#to-review-status')).to_be_focused()
+
+            # Focus on the checkbox of the card being answered lands on its result.
+            box = card('Bravo').locator('.review-check')
+            box.check()
+            page.locator('[data-review-bulk="no"]').click()
+            save = held('saves')
+            box.focus()
+            save.fulfill(json=dict(ok=True, answered=2))
+            expect(card('Bravo').locator('.review-result')).to_be_focused()
+
+            # The older of two successful reads cannot replace the newer one.
+            state['hold'] = True
+            page.evaluate('() => { pcReviewRefresh() }')
+            first = held('reads')
+            page.evaluate('() => { pcReviewRefresh() }')
+            second = held('reads')
+            second.fulfill(json=self.listed([]))
+            expect(page.locator('#to-review-jobs article')).to_have_count(0)
+            first.fulfill(json=self.listed(before))
+            page.wait_for_timeout(300)
+            expect(page.locator('#to-review-jobs article')).to_have_count(0)
+            browser.close()
+
+    def test_review_shows_eligibility_and_support_as_the_row_says_browser(self):
+        """CHQ-109: the queue words the engine's structured verdict, never judges, and keeps the posting link."""
+        from playwright.sync_api import expect, sync_playwright
+
+        quote = 'Must be authorized to work in <Freedonia> & nearby.'
+        verdict = dict(reason='The posting asks for a permit you have not listed.', evidence=quote)
+        rows = {
+            'Fine': dict(eligibility=dict(outcome='eligible', reason='', evidence='')),
+            'Unclear': dict(eligibility=dict(verdict, outcome='needs_review'), queue='home'),
+            'Unlikely': dict(eligibility=dict(verdict, outcome='likely_ineligible'), queue='foreign',
+                             evidence_url='https://example.com/evidence', sponsorship_note='Sponsorship: fictional.',
+                             visa_evidence='We sponsor.', visa_reasons=[['visa', 'We sponsor visas', 'description']],
+                             relocation_status='unknown',
+                             relocation_reasons=[['relocation', 'Moving help', 'description']],
+                             date_confirmed=False, date_note='Date not confirmed by employer'),
+            'Absent': dict(),
+            'Strange': dict(eligibility=dict(outcome='constructor', reason='Never shown', evidence='Never shown')),
+        }
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, rows)
+            for row in state['rows']:
+                row.update(rows[row['identity']])
+            page.locator('#to-review-tab').click()
+            expect(card('Fine').locator('.chip')).to_have_text('Eligible')
+            expect(card('Unclear').locator('.chip')).to_have_text('Eligibility needs review')
+            expect(card('Unlikely').locator('.chip')).to_have_text('Needs review')  # the date is unconfirmed too
+            for name in ('Absent', 'Strange'):
+                expect(card(name).locator('.chip')).to_have_text('Eligibility not confirmed')
+                expect(card(name)).not_to_contain_text('Never shown')
+            for text in ('Likely ineligible', verdict['reason'], quote, 'Foreign review', 'Sponsorship: fictional.',
+                         'visa (description) · We sponsor visas', 'Relocation assistance (needs human check)',
+                         'relocation (description) · Moving help'):
+                expect(card('Unlikely')).to_contain_text(text)
+            expect(card('Unclear')).to_contain_text('Home review')
+            expect(card('Absent')).not_to_contain_text('Home review')
+            expect(card('Unlikely').get_by_role('link', name='Open posting')).to_have_attribute(
+                'href', 'https://example.com/Unlikely')
+            expect(card('Unlikely').get_by_role('link', name='Open supporting source')).to_have_attribute(
+                'href', 'https://example.com/evidence')
+            for name, button in (('Unlikely', 'Skip'), ('Unclear', 'Add to tracker')):
+                card(name).get_by_role('button', name=button).click()
+                held('saves').fulfill(json=dict(ok=True, answered=1))
+                expect(card(name).locator('.review-result')).to_be_visible()
+                expect(card(name)).to_contain_text(quote)
+            expect(card('Unlikely')).to_contain_text('Likely ineligible')
+            browser.close()
+
     def test_posting_review_uses_evidence_titles_and_legacy_source_labels_browser(self):
         from playwright.sync_api import expect, sync_playwright
 
