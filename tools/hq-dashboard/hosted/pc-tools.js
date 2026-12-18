@@ -233,7 +233,7 @@ renderInner=function(){
  pcTrackerRender();
  section.hidden=!show;
  if(fcSection)fcSection.hidden=!fcShow;
- if(show&&wasHidden&&$('#to-review-tab')?.disabled===false)pcReviewRefresh();
+ if(show&&wasHidden&&$('#to-review-tab')?.disabled===false)pcReviewReenter();
  if(fcShow&&typeof renderFitChecksDraftView==='function')renderFitChecksDraftView();
 };
 
@@ -283,7 +283,7 @@ let PC_REVIEW_AGENT='';
    saving, shown: one save at a time, and no next answer until the screen shows the last one.
    notice: the last confirmed outcome, kept until a list shows it.
    drafts, picked, answered: what the user typed, selected and was told, by job, so a redraw keeps it. */
-const PC_REVIEW={read:0,reading:false,write:0,shown:0,saving:false,settled:null,release:null,data:null,notice:'',heading:0,
+const PC_REVIEW={read:0,reading:false,write:0,shown:0,saving:false,settled:null,release:null,spent:false,order:[],data:null,notice:'',heading:0,
  drafts:new Map(),picked:new Set(),answered:new Map()};
 
 function pcReviewCount(){
@@ -372,7 +372,7 @@ function pcReviewSupport(job){
 
 /* One builder for open, pending and answered cards. */
 function pcReviewCard(job){
- const answer=PC_REVIEW.answered.get(job.identity),view=pcReviewState(job,answer);
+ const answer=PC_REVIEW.answered.get(job.identity)?.choice,view=pcReviewState(job,answer);
  const card=document.createElement('article');
  card.className='review-posting';
  card.dataset.identity=job.identity;
@@ -411,7 +411,7 @@ function pcReviewCard(job){
  const form=card.querySelector('form'),check=card.querySelector('.review-check');
  check.value=job.identity;
  check.checked=PC_REVIEW.picked.has(job.identity);
- check.onchange=()=>{PC_REVIEW.picked[check.checked?'add':'delete'](job.identity)};
+ check.onchange=()=>{if(check.checked)PC_REVIEW.picked.add(job.identity);else PC_REVIEW.picked.delete(job.identity)};
  form.elements.reason.value=PC_REVIEW.drafts.get(job.identity)||'';
  form.elements.reason.oninput=()=>{PC_REVIEW.drafts.set(job.identity,form.elements.reason.value)};
  // Enter in the note must not pick an answer for the owner.
@@ -425,23 +425,25 @@ function pcReviewCard(job){
  return card;
 }
 
-/* A fully confirmed answer: redraw those cards where they are. */
-function pcReviewAnswered(identities,choice,reason){
+/* The bulk note belongs to the batch that used it: once the server took any answer from that batch, it is spent. */
+function pcReviewSpend(){
+ if(!PC_REVIEW.spent)return;
+ PC_REVIEW.spent=false;
+ $('#to-review-note').value='';
+}
+
+/* A fully confirmed answer: redraw those cards where they are. Any list read still out is read again
+   afterwards and keeps these results in place (pcReviewDraw). */
+function pcReviewAnswered(identities,choice){
  const jobs=$('#to-review-jobs'),held=pcReviewHeld();
- // The answer is confirmed, so reads started before it are stale and the cards stay as answered.
- PC_REVIEW.read++;
- PC_REVIEW.reading=false;
- jobs.removeAttribute('aria-busy');
- // The shared note belongs to the batch that used it.
- if(reason&&$('#to-review-note').value.trim()===reason)$('#to-review-note').value='';
  let first=null,own=null;
- for(const identity of identities){
-  PC_REVIEW.answered.set(identity,choice);
+ pcReviewSpend();
+ for(const card of Array.from(jobs.querySelectorAll('article[data-identity]'))){
+  const identity=card.dataset.identity;
+  if(!identities.includes(identity))continue;
+  PC_REVIEW.answered.set(identity,{choice,job:card.reviewJob});
   PC_REVIEW.drafts.delete(identity);
   PC_REVIEW.picked.delete(identity);
- }
- for(const card of Array.from(jobs.querySelectorAll('article[data-identity]'))){
-  if(!identities.includes(card.dataset.identity))continue;
   // The answer removes the form and the checkbox; focus on either belongs on that card's result.
   const mine=!!held&&card.contains(held.element)&&!!held.element.closest('form,.review-select');
   const next=pcReviewCard(card.reviewJob);
@@ -457,7 +459,13 @@ function pcReviewAnswered(identities,choice,reason){
  pcReviewKeep(held,own||(held&&!held.key?first:null));
 }
 
-async function pcReviewSave(path,payload,note=''){
+/* Reopening the view starts from the list again: earlier results are not carried over. */
+function pcReviewReenter(){
+ PC_REVIEW.answered.clear();
+ return pcReviewRefresh();
+}
+
+async function pcReviewSave(path,payload,note='',bulk=false){
  if(pcReviewBusy())return;
  PC_REVIEW.saving=true;
  PC_REVIEW.settled=new Promise(resolve=>{PC_REVIEW.release=resolve});
@@ -479,9 +487,11 @@ async function pcReviewSave(path,payload,note=''){
   PC_REVIEW.notice='Couldn’t confirm that save: '+failure.message+note;
  }else if(result.answered===payload.identities.length){
   PC_REVIEW.notice=(result.answered===1?'1 answer saved.':result.answered+' answers saved.')+note;
-  if(PC_REVIEW.data)return pcReviewAnswered(payload.identities,payload.choice,payload.reason);
+  PC_REVIEW.spent=bulk;
+  if(PC_REVIEW.data)return pcReviewAnswered(payload.identities,payload.choice);
  }else{
   // Another tab or an earlier try answered some of these, possibly differently.
+  PC_REVIEW.spent=bulk&&result.answered>0;
   PC_REVIEW.notice=(result.answered?`${result.answered} of ${payload.identities.length} answers saved; the rest were already answered.`:
    'Already answered earlier. Nothing changed.')+note;
  }
@@ -556,13 +566,21 @@ function pcReviewDraw(data){
  const filters=$('#to-review-filters'),suggestions=$('#to-review-suggestions');
  const filtered=$('#to-review-filtered'),filteredJobs=$('#to-review-filtered-jobs');
  PC_REVIEW.data=data;
- // This list is newer than every answer given so far.
- PC_REVIEW.answered.clear();
+ pcReviewSpend();
+ // A job the list still carries is open again; the list wins.
+ for(const job of data.jobs)PC_REVIEW.answered.delete(job.identity);
  PC_REVIEW_AGENT=data.agent_status?' Search agent: '+data.agent_status:'';
  pcSourceHealth(data.sources||[]);
  const health=$('#to-review-sources summary');
  if(health)health.dataset.key='list|sources';
- jobs.replaceChildren(...data.jobs.map(pcReviewCard));
+ // Results the list no longer carries stay where they were until the view is reopened.
+ const cards=data.jobs.map(job=>pcReviewCard(job)),rank=identity=>PC_REVIEW.order.indexOf(identity);
+ for(const [identity,entry] of PC_REVIEW.answered){
+  const card=pcReviewCard(entry.job),at=cards.findIndex(other=>rank(other.dataset.identity)>rank(identity));
+  if(at<0)cards.push(card);else cards.splice(at,0,card);
+ }
+ PC_REVIEW.order=cards.map(card=>card.dataset.identity);
+ jobs.replaceChildren(...cards);
  suggestions.replaceChildren();
  filters.hidden=!data.suggestions.length;
  pcReviewCount();
@@ -632,7 +650,7 @@ $('#to-review-bulk').addEventListener('click',event=>{
   identities=kept;
   if(!identities.length){$('#to-review-status').textContent=note.trim();return}
  }
- pcReviewSave('answer',{choice,identities,reason:choice==='no'?$('#to-review-note').value.trim():''},note);
+ pcReviewSave('answer',{choice,identities,reason:choice==='no'?$('#to-review-note').value.trim():''},note,true);
 });
 
 /* Floating Settings popup (/api/agent-settings) keeping current page in view behind a blurred backdrop. */

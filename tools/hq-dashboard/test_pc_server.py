@@ -2097,8 +2097,9 @@ class ReviewOwnership(unittest.TestCase):
     WRITES = ('.textContent', '.innerHTML', '.replaceChildren', '.replaceWith', '.focus(', '.hidden=',
               '.value=', '.checked=', '.readOnly', '.setAttribute', '.removeAttribute', '.append(', '.remove(',
               '.open=', '.tabIndex')
-    STATE = re.compile(r'PC_REVIEW\.(drafts|picked|answered)\.(set|delete|add|clear)\(')
-    OWNERS = {'pcReviewDraw', 'pcReviewFailed', 'pcReviewAnswered', 'pcReviewLock', 'pcReviewKeep', 'pcReviewCount'}
+    STATE = re.compile(r'PC_REVIEW\.(drafts|picked|answered)(\.(set|delete|add|clear)\(|\[)')
+    OWNERS = {'pcReviewDraw', 'pcReviewFailed', 'pcReviewAnswered', 'pcReviewLock', 'pcReviewKeep', 'pcReviewCount',
+              'pcReviewSpend'}
 
     def functions(self):
         source = (HERE / 'hosted' / 'pc-tools.js').read_text(encoding='utf-8')
@@ -2125,7 +2126,8 @@ class ReviewOwnership(unittest.TestCase):
         # Every state change and view write sits only in the owners and the card builder.
         for name, body in bodies.items():
             if self.STATE.search(body):
-                self.assertIn(name, {'pcReviewAnswered', 'pcReviewDraw', 'pcReviewCard'}, f'{name} changes review state')
+                self.assertIn(name, {'pcReviewAnswered', 'pcReviewDraw', 'pcReviewCard', 'pcReviewReenter'},
+                              f'{name} changes review state')
         # The owners are called only from where the rule says.
         callers = {'pcReviewDraw': {'pcReviewRefresh'}, 'pcReviewFailed': {'pcReviewRefresh'},
                    'pcReviewAnswered': {'pcReviewSave'}}
@@ -2990,19 +2992,19 @@ class IntegrationSQLite(Integration):
             state['hold'] = True
             page.evaluate('() => { pcReviewRefresh() }')
             stale = held('reads')
+            before = state['rows']
+            state['rows'] = before[1:]  # the server committed the Skip
             save.fulfill(json=dict(ok=True, answered=1))
             expect(card('Alpha').locator('.chip')).to_have_text('Skipped')
             expect(card('Alpha').locator('.review-result')).to_be_focused()
             state['hold'] = False
-            before = state['rows']
             stale.fulfill(json=self.listed(before))
             page.wait_for_timeout(300)
-            # The stale read is dropped: the confirmed result stays where it was.
+            # The stale read is read again; the list without Alpha keeps its confirmed result in place.
             expect(page.locator('#to-review-jobs article')).to_have_count(3)
             expect(card('Alpha').locator('.chip')).to_have_text('Skipped')
             expect(card('Alpha').locator('.review-result')).to_be_focused()
             expect(page.locator('#to-review-status')).to_contain_text('1 answer saved.')
-            state['rows'] = before[1:]
 
             # Focus on the checkbox of the card being answered lands on its result.
             box = card('Bravo').locator('.review-check')
@@ -3020,10 +3022,10 @@ class IntegrationSQLite(Integration):
             page.evaluate('() => { pcReviewRefresh() }')
             second = held('reads')
             second.fulfill(json=self.listed([]))
-            expect(page.locator('#to-review-jobs article')).to_have_count(0)
+            expect(page.locator('#to-review-jobs article form')).to_have_count(0)
             first.fulfill(json=self.listed(before))
             page.wait_for_timeout(300)
-            expect(page.locator('#to-review-jobs article')).to_have_count(0)
+            expect(page.locator('#to-review-jobs article form')).to_have_count(0)
             browser.close()
 
     def test_review_shows_eligibility_and_support_as_the_row_says_browser(self):
@@ -3233,12 +3235,13 @@ class IntegrationSQLite(Integration):
         from playwright.sync_api import sync_playwright
 
         names = ('Alpha', 'Bravo', 'Cara', 'Dune')  # Dune is an unfinished Add
+        coverage = {}
         only = [int(n) for n in os.environ.get('CHQ_REVIEW_STRESS_ONLY', '').split(',') if n]
         for seed in only or range(1, int(os.environ.get('CHQ_REVIEW_STRESS_SEEDS', '6')) + 1):
             rng = random.Random(seed)
             server = dict(live=False, clock=0, committed={}, filter='suggested', restored=False, reads=[], saves=[],
                           snaps={}, reply_seen=set(), behind=None, floor=0, drawn=0, drawn_seen=0, violations=[],
-                          bulk_note='')
+                          bulk_note='', source='card')
             log = []
 
             def rows():
@@ -3276,23 +3279,27 @@ class IntegrationSQLite(Integration):
                     server['violations'].append('a change was sent while another was out or the screen was behind')
                 payload = route.request.post_data_json
                 url = route.request.url
+                source = server['source']
+                mode = rng.choice(('ok', 'ok', 'lost', 'partial'))
                 if url.endswith('/answer'):
                     ids = payload['identities']
                     if payload['choice'] == 'no' and 'Dune' in ids:
                         server['violations'].append('a Skip was sent that includes an unfinished Add')
                     if payload['choice'] == 'no':
-                        wanted = {notes.get(i, '').strip() for i in ids if len(ids) == 1} | {server['bulk_note'].strip()}
-                        if payload['reason'] not in wanted:
-                            server['violations'].append(f'a Skip carried the note {payload["reason"]!r}, not {sorted(wanted)}')
+                        wanted = server['bulk_note'].strip() if source == 'bulk' else notes.get(ids[0], '').strip()
+                        if payload['reason'] != wanted:
+                            server['violations'].append(f'a {source} Skip carried the note {payload["reason"]!r}, not {wanted!r}')
+                    # A partial reply means another tab had already answered one of them.
+                    already = rng.choice(ids) if mode == 'partial' else None
                     for i in ids:
-                        server['committed'].setdefault(i, server['clock'])
-                    item = ('answer', route, ids, len(ids), server['clock'], payload.get('reason', ''))
+                        server['committed'].setdefault(i, server['clock'] - 0.5 if i == already else server['clock'])
+                    item = ('answer', route, ids, len(ids), server['clock'], source, mode)
                 elif url.endswith('/filter'):
                     server['filter'] = dict(approve='approved', undo='suggested', reject='rejected')[payload['action']]
-                    item = ('filter', route, [], 0, server['clock'], '')
+                    item = ('filter', route, [], 0, server['clock'], source, 'lost' if mode == 'lost' else 'ok')
                 else:
                     server['restored'] = True
-                    item = ('restore', route, [], 0, server['clock'], '')
+                    item = ('restore', route, [], 0, server['clock'], source, 'lost' if mode == 'lost' else 'ok')
                 server['saves'].append(item)
 
             notes = {}
@@ -3364,6 +3371,8 @@ class IntegrationSQLite(Integration):
                     if clock is not None:
                         if clock < server['drawn']:
                             server['violations'].append(f'an older snapshot ({clock}) was drawn after a newer one ({server["drawn"]})')
+                        if clock != server['drawn_seen'] and any(r[2] > clock for r in server['reads']):
+                            server['violations'].append(f'snapshot {clock} was drawn while a newer read was still out')
                         if clock != server['drawn_seen'] and clock < server['floor']:
                             server['violations'].append(f'a snapshot from before a delivered save reply was drawn ({clock} < {server["floor"]})')
                         if server['behind'] is not None and clock > server['behind']:
@@ -3398,29 +3407,29 @@ class IntegrationSQLite(Integration):
                     return 'read ok'
 
                 def release_save(force=None):
-                    kind, route, ids, count, clock, reason = server['saves'].pop(0)
-                    mode = force or rng.choice(('ok', 'ok', 'lost', 'partial'))
-                    if kind != 'answer' and mode == 'partial':
-                        mode = 'ok'
+                    kind, route, ids, count, clock, source, mode = server['saves'].pop(0)
+                    mode = force or mode
                     if mode == 'lost':
                         route.abort()
                         server['behind'] = clock
                     elif kind != 'answer':
                         route.fulfill(json=dict(ok=True))
                         server['behind'] = clock
-                    elif mode == 'partial':
-                        route.fulfill(json=dict(ok=True, answered=max(0, len(ids) - 1)))
-                        server['behind'] = clock
                     else:
-                        route.fulfill(json=dict(ok=True, answered=len(ids)))
-                        server['reply_seen'].update(ids)
-                        server['behind'] = None
-                        if reason and reason == server['bulk_note'].strip():
+                        answered = len(ids) - (1 if mode == 'partial' else 0)
+                        route.fulfill(json=dict(ok=True, answered=answered))
+                        if mode == 'partial':
+                            server['behind'] = clock
+                        else:
+                            server['reply_seen'].update(ids)
+                            server['behind'] = None
+                            server['floor'] = max(server['floor'], clock)
+                            for i in ids:
+                                notes.pop(i, None)
+                                picked.pop(i, None)
+                        # The server took these answers, so the batch note they carried is spent.
+                        if source == 'bulk' and answered > 0:
                             server['bulk_note'] = ''
-                        for i in ids:
-                            notes.pop(i, None)
-                            picked.pop(i, None)
-                    server['floor'] = max(server['floor'], clock) if mode == 'ok' and kind == 'answer' else server['floor']
                     return f'{kind} {mode}'
 
                 def one(css):
@@ -3483,18 +3492,23 @@ class IntegrationSQLite(Integration):
                         page.locator(card).locator('.review-check').dispatch_event('click')
                         picked[target] = not picked.get(target, False)
                     elif step == 'skip' and target:
+                        server['source'] = 'card'
                         page.locator(card).locator('[data-part="no"]').dispatch_event('click')
                     elif step == 'add' and target:
+                        server['source'] = 'card'
                         page.locator(card).locator('[data-part="yes"]').dispatch_event('click')
                     elif step == 'bulk':
+                        server['source'] = 'bulk'
                         page.locator('[data-review-bulk="no"]').dispatch_event('click')
                     elif step == 'bulkadd':
+                        server['source'] = 'bulk'
                         page.locator('[data-review-bulk="yes"]').dispatch_event('click')
                     elif step == 'read' and server['reads']:
                         step = release_read()
                     elif step == 'save' and server['saves']:
                         step = release_save()
                     log.append(step)
+                    coverage[step.split(' (')[0]] = coverage.get(step.split(' (')[0], 0) + 1
                     settle()
                     print('STEP', step, view()['status'][:90], dict(floor=server['floor'], behind=server['behind'], drawn=server['drawn']), [(i[0], i[4]) for i in server['saves']], [r[2] for r in server['reads']]) if os.environ.get('CHQ_REVIEW_STRESS_TRACE') else None
                     check(step)
@@ -3528,6 +3542,10 @@ class IntegrationSQLite(Integration):
                                  f'seed {seed}: filter buttons do not match the server; steps: {log}')
                 self.assertEqual('restore' in buttons, not server['restored'], f'seed {seed}: restore button; steps: {log}')
                 browser.close()
+        # A run that never exercised an action proves nothing about it.
+        required = {'skip', 'add', 'bulk', 'approve', 'restore', 'retry', 'refresh', 'bulknote', 'type', 'pick',
+                    'read ok', 'read fails', 'answer ok', 'answer lost', 'answer partial', 'filter ok', 'restore ok'}
+        self.assertEqual(required - set(coverage), set(), f'actions never run: {coverage}')
 
     def test_review_screen_shows_exactly_what_each_row_field_says_browser(self):
         # CHQ-109: render contract. For every field of the handoff contract the card shows what the row says,
@@ -3597,6 +3615,102 @@ class IntegrationSQLite(Integration):
             # The kind label is the engine's: a row with no kind shows no label at all.
             self.assertNotIn('()', card('id-no_kind').inner_text())
             self.assertNotIn('field-x', card('id-no_kind').inner_text())
+            browser.close()
+
+    def test_review_counterexamples_from_review_of_2c7294f_browser(self):
+        # CHQ-109: a batch note is used once, a read cannot draw over a save that is out, evidence-only visa text is neutral.
+        from playwright.sync_api import expect, sync_playwright
+
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, ('Alpha', 'Bravo'))
+            page.locator('#to-review-tab').click()
+            expect(card('Bravo')).to_be_visible()
+            bulk, note = page.locator('[data-review-bulk="no"]'), page.locator('#to-review-note')
+
+            # The note typed for one bulk Skip is not sent with the next one.
+            card('Alpha').locator('.review-check').check()
+            note.fill('only about Alpha')
+            bulk.click()
+            save = held('saves')
+            self.assertEqual(save.request.post_data_json['reason'], 'only about Alpha')
+            save.fulfill(json=dict(ok=True, answered=1))
+            expect(card('Alpha').locator('.review-result')).to_be_visible()
+            expect(note).to_have_value('')
+            card('Bravo').locator('.review-check').check()
+            bulk.click()
+            save = held('saves')
+            self.assertEqual(save.request.post_data_json['reason'], '')
+
+            # A list read that sees the committed answer first cannot remove the card the reply is about to confirm.
+            state['hold'] = True
+            page.evaluate('() => { pcReviewRefresh() }')
+            read = held('reads')
+            state['hold'] = False
+            state['rows'] = state['rows'][2:]
+            read.fulfill(json=self.listed(state['rows']))
+            page.wait_for_timeout(200)
+            save.fulfill(json=dict(ok=True, answered=1))
+            expect(card('Bravo').locator('.chip')).to_have_text('Skipped')
+            expect(card('Bravo').locator('.review-result')).to_be_visible()
+            expect(page.locator('#to-review-status')).to_contain_text('1 answer saved.')
+
+            # Visa evidence with no reasons is shown as sent, without a kind.
+            state['rows'] = [dict(identity='Cara', title='Cara', company='Example Company', link='https://example.com/Cara',
+                                  place_text='Elsewhereland', posted_on='2026-01-05', found_by='Employer website',
+                                  repost_note='', source_link='', pending_yes=False,
+                                  visa_evidence='Must already hold a work permit')]
+            page.evaluate('() => { pcReviewRefresh() }')
+            expect(card('Cara')).to_contain_text('Visa or work-permit wording from the posting')
+            expect(card('Cara')).to_contain_text('Must already hold a work permit')
+            expect(card('Cara')).not_to_contain_text('support')
+            browser.close()
+
+    def test_review_counterexamples_from_review_of_36b6e30_browser(self):
+        # CHQ-109: a note is spent only by the batch that used it; a full answer never drops an overlapping refresh.
+        from playwright.sync_api import expect, sync_playwright
+
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, ('Alpha', 'Bravo', 'Cara'))
+            page.locator('#to-review-tab').click()
+            expect(card('Cara')).to_be_visible()
+            bulk, note = page.locator('[data-review-bulk="no"]'), page.locator('#to-review-note')
+
+            # A single-card Skip does not use, and so does not clear, the bulk note.
+            note.fill('same note')
+            card('Alpha').locator('[name="reason"]').fill('same note')
+            card('Alpha').get_by_role('button', name='Skip').click()
+            held('saves').fulfill(json=dict(ok=True, answered=1))
+            expect(card('Alpha').locator('.review-result')).to_be_visible()
+            expect(note).to_have_value('same note')
+
+            # A bulk Skip where the server took only some answers still spends the note it carried.
+            for name in ('Bravo', 'Cara'):
+                card(name).locator('.review-check').check()
+            bulk.click()
+            save = held('saves')
+            self.assertEqual(save.request.post_data_json['reason'], 'same note')
+            state['rows'] = [r for r in state['rows'] if r['identity'] == 'Cara']  # Alpha and Bravo are gone
+            save.fulfill(json=dict(ok=True, answered=1))
+            expect(page.locator('#to-review-status')).to_contain_text('1 of 2 answers saved')
+            expect(note).to_have_value('')
+
+            # A reopen that overlaps a confirmed answer still gets its list: the new job appears, the result stays.
+            state['rows'] = [dict(r) for r in state['rows']] + [dict(
+                identity='Dora', title='Dora', company='Example Company', link='https://example.com/Dora',
+                place_text='Elsewhereland', posted_on='2026-01-05', found_by='Employer website',
+                repost_note='', source_link='', pending_yes=False)]
+            card('Cara').get_by_role('button', name='Skip').click()
+            save = held('saves')
+            state['hold'] = True
+            page.evaluate('() => { pcReviewReenter() }')
+            read = held('reads')
+            state['hold'] = False
+            state['rows'] = [r for r in state['rows'] if r['identity'] != 'Cara']
+            read.fulfill(json=self.listed(state['rows']))
+            page.wait_for_timeout(150)
+            save.fulfill(json=dict(ok=True, answered=1))
+            expect(card('Dora').get_by_role('button', name='Skip')).to_be_visible()
+            expect(card('Cara').locator('.review-result')).to_be_visible()
             browser.close()
 
     def test_posting_review_uses_evidence_titles_and_legacy_source_labels_browser(self):
