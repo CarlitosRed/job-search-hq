@@ -3237,7 +3237,9 @@ class IntegrationSQLite(Integration):
         names = ('Alpha', 'Bravo', 'Cara', 'Dune')  # Dune is an unfinished Add
         coverage = {}
         only = [int(n) for n in os.environ.get('CHQ_REVIEW_STRESS_ONLY', '').split(',') if n]
-        for seed in only or range(1, int(os.environ.get('CHQ_REVIEW_STRESS_SEEDS', '6')) + 1):
+        # Seed 53 once failed on the drain step (the model forgot the user's own click on Try again); kept as a regression.
+        seeds = only or sorted({*range(1, int(os.environ.get('CHQ_REVIEW_STRESS_SEEDS', '6')) + 1), 53})
+        for seed in seeds:
             rng = random.Random(seed)
             server = dict(live=False, clock=0, committed={}, filter='suggested', restored=False, reads=[], saves=[],
                           snaps={}, reply_seen=set(), behind=None, floor=0, drawn=0, drawn_seen=0, violations=[],
@@ -3523,6 +3525,7 @@ class IntegrationSQLite(Integration):
                         route.fulfill(json=body)
                     elif state['retry']:
                         page.locator('[data-key="list|retry"]').click()
+                        hold_focus()  # the click is the user's own focus move
                     else:
                         page.wait_for_timeout(100)
                         if not (server['reads'] or server['saves']):
