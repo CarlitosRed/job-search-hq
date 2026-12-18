@@ -329,7 +329,8 @@ function pcReviewKeep(held,preferred){
  if(held.start!=null&&target.setSelectionRange)target.setSelectionRange(held.start,held.end);
 }
 
-const PC_ELIGIBILITY={eligible:['g','Eligible'],needs_review:['a','Eligibility needs review'],
+const PC_ELIGIBILITY={no_restriction_found:['g','No restriction found in the posting'],
+ eligible:['g','No restriction found in the posting'],needs_review:['a','Eligibility needs review'],
  likely_ineligible:['r','Likely ineligible']};
 
 /* The one place a card's state, date certainty, eligibility and result are worded.

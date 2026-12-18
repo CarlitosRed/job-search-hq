@@ -2979,6 +2979,7 @@ class IntegrationSQLite(Integration):
         verdict = dict(reason='The posting asks for a permit you have not listed.', evidence=quote)
         rows = {
             'Fine': dict(eligibility=dict(outcome='eligible', reason='', evidence='')),
+            'Clear': dict(eligibility=dict(outcome='no_restriction_found', reason='', evidence='')),
             'Unclear': dict(eligibility=dict(verdict, outcome='needs_review'), queue='home'),
             'Unlikely': dict(eligibility=dict(verdict, outcome='likely_ineligible'), queue='foreign',
                              evidence_url='https://example.com/evidence', sponsorship_note='Sponsorship: fictional.',
@@ -2994,7 +2995,8 @@ class IntegrationSQLite(Integration):
             for row in state['rows']:
                 row.update(rows[row['identity']])
             page.locator('#to-review-tab').click()
-            expect(card('Fine').locator('.chip')).to_have_text('Eligible')
+            for name in ('Fine', 'Clear'):  # the older `eligible` reads the same
+                expect(card(name).locator('.chip')).to_have_text('No restriction found in the posting')
             expect(card('Unclear').locator('.chip')).to_have_text('Eligibility needs review')
             expect(card('Unlikely').locator('.chip')).to_have_text('Needs review')  # the date is unconfirmed too
             for name in ('Absent', 'Strange'):
