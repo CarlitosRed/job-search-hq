@@ -2946,14 +2946,14 @@ class IntegrationSQLite(Integration):
 
             summary = page.locator('#to-review-sources summary')
             summary.focus()
-            page.evaluate('() => pcReviewRefresh()')
+            page.evaluate('() => { pcReviewRefresh() }')
             expect(summary).to_be_focused()
 
             # A redraw during a save offers no second answer.
             card('Alpha').get_by_role('button', name='Skip').focus()
             page.keyboard.press('Enter')
             save = held('saves')
-            page.evaluate('() => pcReviewRefresh()')
+            page.evaluate('() => { pcReviewRefresh() }')
             expect(card('Alpha').get_by_role('button', name='Skip')).to_be_focused()
             expect(card('Alpha').get_by_role('button', name='Skip')).to_have_attribute('aria-disabled', 'true')
             page.keyboard.press('Enter')
@@ -2969,12 +2969,14 @@ class IntegrationSQLite(Integration):
             expect(card('Alpha').locator('.review-result')).to_be_focused()
             state['hold'] = False
             before = state['rows']
-            state['rows'] = before[1:]
             stale.fulfill(json=self.listed(before))
-            expect(page.locator('#to-review-jobs article')).to_have_count(2)
-            expect(card('Alpha')).to_have_count(0)
+            page.wait_for_timeout(300)
+            # The stale read is dropped: the confirmed result stays where it was.
+            expect(page.locator('#to-review-jobs article')).to_have_count(3)
+            expect(card('Alpha').locator('.chip')).to_have_text('Skipped')
+            expect(card('Alpha').locator('.review-result')).to_be_focused()
             expect(page.locator('#to-review-status')).to_contain_text('1 answer saved.')
-            expect(page.locator('#to-review-status')).to_be_focused()
+            state['rows'] = before[1:]
 
             # Focus on the checkbox of the card being answered lands on its result.
             box = card('Bravo').locator('.review-check')
@@ -3082,10 +3084,10 @@ class IntegrationSQLite(Integration):
             # A selection survives the job leaving the list and coming back.
             rows = state['rows']
             state['rows'] = rows[1:]
-            page.evaluate('() => pcReviewRefresh()')
+            page.evaluate('() => { pcReviewRefresh() }')
             expect(card('Alpha')).to_have_count(0)
             state['rows'] = rows
-            page.evaluate('() => pcReviewRefresh()')
+            page.evaluate('() => { pcReviewRefresh() }')
             expect(card('Alpha').locator('.review-check')).to_be_checked()
 
             # A filter saved but not yet shown cannot be sent again.
@@ -3112,10 +3114,10 @@ class IntegrationSQLite(Integration):
             summary = page.locator('#to-review-filtered summary')
             summary.focus()
             state['down'] = True
-            page.evaluate('() => pcReviewRefresh()')
+            page.evaluate('() => { pcReviewRefresh() }')
             expect(status).to_be_focused()
             state['down'] = False
-            page.evaluate('() => pcReviewRefresh()')
+            page.evaluate('() => { pcReviewRefresh() }')
             for name in ('Alpha', 'Bravo', 'Cara'):
                 card(name).locator('.review-check').check()
             skip.click()
@@ -3128,7 +3130,7 @@ class IntegrationSQLite(Integration):
             rows[0].update(relocation_status='declined', relocation_reasons=[['REFUSAL', 'No moving help', 'description']],
                            visa_reasons=[['REFUSAL', 'We cannot sponsor', 'description']])
             rows[1].update(relocation_status='unknown')
-            page.evaluate('() => pcReviewRefresh()')
+            page.evaluate('() => { pcReviewRefresh() }')
             expect(card('Alpha')).to_contain_text('Relocation assistance declined')
             expect(card('Alpha')).to_contain_text('Visa or work-permit statements')
             expect(card('Alpha')).not_to_contain_text('work-permit support')
@@ -3184,11 +3186,11 @@ class IntegrationSQLite(Integration):
             # A visa restriction is never headed as support, even next to a support excerpt.
             state['rows'][1].update(visa_evidence='We sponsor visas',
                                     visa_reasons=[['RESTRICTION', 'Must already hold a permit', 'description']])
-            page.evaluate('() => pcReviewRefresh()')
+            page.evaluate('() => { pcReviewRefresh() }')
             expect(card('Bravo')).to_contain_text('Visa or work-permit statements')
             expect(card('Bravo')).not_to_contain_text('work-permit support')
             state['rows'][1]['visa_reasons'] = [['OFFER', 'We sponsor visas', 'description']]
-            page.evaluate('() => pcReviewRefresh()')
+            page.evaluate('() => { pcReviewRefresh() }')
             expect(card('Bravo')).to_contain_text('Visa or work-permit support')
             browser.close()
 
@@ -3414,6 +3416,53 @@ class IntegrationSQLite(Integration):
                 self.assertEqual(open_now, sorted(n for n in names if n not in server['committed']),
                                  f'seed {seed} ended with a screen that does not match the server; steps: {log}')
                 browser.close()
+
+    def test_review_counterexamples_from_review_of_2c7294f_browser(self):
+        # CHQ-109: a batch note is used once, a read cannot draw over a save that is out, evidence-only visa text is neutral.
+        from playwright.sync_api import expect, sync_playwright
+
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, ('Alpha', 'Bravo'))
+            page.locator('#to-review-tab').click()
+            expect(card('Bravo')).to_be_visible()
+            bulk, note = page.locator('[data-review-bulk="no"]'), page.locator('#to-review-note')
+
+            # The note typed for one bulk Skip is not sent with the next one.
+            card('Alpha').locator('.review-check').check()
+            note.fill('only about Alpha')
+            bulk.click()
+            save = held('saves')
+            self.assertEqual(save.request.post_data_json['reason'], 'only about Alpha')
+            save.fulfill(json=dict(ok=True, answered=1))
+            expect(card('Alpha').locator('.review-result')).to_be_visible()
+            expect(note).to_have_value('')
+            card('Bravo').locator('.review-check').check()
+            bulk.click()
+            save = held('saves')
+            self.assertEqual(save.request.post_data_json['reason'], '')
+
+            # A list read that sees the committed answer first cannot remove the card the reply is about to confirm.
+            state['hold'] = True
+            page.evaluate('() => { pcReviewRefresh() }')
+            read = held('reads')
+            state['hold'] = False
+            state['rows'] = state['rows'][2:]
+            read.fulfill(json=self.listed(state['rows']))
+            page.wait_for_timeout(200)
+            save.fulfill(json=dict(ok=True, answered=1))
+            expect(card('Bravo').locator('.chip')).to_have_text('Skipped')
+            expect(card('Bravo').locator('.review-result')).to_be_visible()
+            expect(page.locator('#to-review-status')).to_contain_text('1 answer saved.')
+
+            # Visa evidence with no reasons is never headed as support.
+            state['rows'] = [dict(identity='Cara', title='Cara', company='Example Company', link='https://example.com/Cara',
+                                  place_text='Elsewhereland', posted_on='2026-01-05', found_by='Employer website',
+                                  repost_note='', source_link='', pending_yes=False,
+                                  visa_evidence='Must already hold a work permit')]
+            page.evaluate('() => { pcReviewRefresh() }')
+            expect(card('Cara')).to_contain_text('Visa or work-permit statements')
+            expect(card('Cara')).not_to_contain_text('work-permit support')
+            browser.close()
 
     def test_posting_review_uses_evidence_titles_and_legacy_source_labels_browser(self):
         from playwright.sync_api import expect, sync_playwright

@@ -283,7 +283,7 @@ let PC_REVIEW_AGENT='';
    saving, shown: one save at a time, and no next answer until the screen shows the last one.
    notice: the last confirmed outcome, kept until a list shows it.
    drafts, picked, answered: what the user typed, selected and was told, by job, so a redraw keeps it. */
-const PC_REVIEW={read:0,reading:false,write:0,shown:0,saving:false,data:null,notice:'',heading:0,
+const PC_REVIEW={read:0,reading:false,write:0,shown:0,saving:false,settled:null,release:null,data:null,notice:'',heading:0,
  drafts:new Map(),picked:new Set(),answered:new Map()};
 
 function pcReviewCount(){
@@ -360,7 +360,8 @@ function pcReviewSupport(job){
  const list=rows=>(Array.isArray(rows)?rows:[]).map(([kind,excerpt,field])=>
   `${esc(kind)} (${esc(field)}) · ${esc(excerpt)}`).join('<br>');
  const visa=list(job.visa_reasons)||esc(job.visa_evidence||''),relocation=list(job.relocation_reasons);
- const offers=(Array.isArray(job.visa_reasons)?job.visa_reasons:[]).every(reason=>String(reason[0]).toUpperCase()==='OFFER');
+ const kinds=(Array.isArray(job.visa_reasons)?job.visa_reasons:[]).map(reason=>String(reason[0]).toUpperCase());
+ const offers=kinds.length>0&&kinds.every(kind=>kind==='OFFER');
  const moving=Object.hasOwn(PC_RELOCATION,job.relocation_status)?PC_RELOCATION[job.relocation_status]:'';
  return `${job.sponsorship_note?`<p>${esc(job.sponsorship_note)}</p>`:''}
   ${visa?`<p><strong>${job.visa_evidence&&offers?'Visa or work-permit support':'Visa or work-permit statements'}</strong><br>${visa}</p>`:''}
@@ -423,8 +424,14 @@ function pcReviewCard(job){
 }
 
 /* A fully confirmed answer: redraw those cards where they are. */
-function pcReviewAnswered(identities,choice){
+function pcReviewAnswered(identities,choice,reason){
  const jobs=$('#to-review-jobs'),held=pcReviewHeld();
+ // The answer is confirmed, so reads started before it are stale and the cards stay as answered.
+ PC_REVIEW.read++;
+ PC_REVIEW.reading=false;
+ jobs.removeAttribute('aria-busy');
+ // The shared note belongs to the batch that used it.
+ if(reason&&$('#to-review-note').value.trim()===reason)$('#to-review-note').value='';
  let first=null,own=null;
  for(const identity of identities){
   PC_REVIEW.answered.set(identity,choice);
@@ -451,6 +458,7 @@ function pcReviewAnswered(identities,choice){
 async function pcReviewSave(path,payload,note=''){
  if(pcReviewBusy())return;
  PC_REVIEW.saving=true;
+ PC_REVIEW.settled=new Promise(resolve=>{PC_REVIEW.release=resolve});
  pcReviewLock();
  let result,failure=null;
  try{
@@ -460,6 +468,7 @@ async function pcReviewSave(path,payload,note=''){
  PC_REVIEW.saving=false;
  // Any list read still in flight may predate this save.
  PC_REVIEW.write++;
+ PC_REVIEW.release();
  if(path!=='answer'){
   // A lost reply may still have been committed, so only a fresh list ends the hold.
   if(failure)PC_REVIEW.notice='Couldn’t confirm that change: '+failure.message;
@@ -468,7 +477,7 @@ async function pcReviewSave(path,payload,note=''){
   PC_REVIEW.notice='Couldn’t confirm that save: '+failure.message+note;
  }else if(result.answered===payload.identities.length){
   PC_REVIEW.notice=(result.answered===1?'1 answer saved.':result.answered+' answers saved.')+note;
-  if(PC_REVIEW.data)return pcReviewAnswered(payload.identities,payload.choice);
+  if(PC_REVIEW.data)return pcReviewAnswered(payload.identities,payload.choice,payload.reason);
  }else{
   // Another tab or an earlier try answered some of these, possibly differently.
   PC_REVIEW.notice=(result.answered?`${result.answered} of ${payload.identities.length} answers saved; the rest were already answered.`:
@@ -509,6 +518,8 @@ async function pcReviewRefresh(){
   data=failure=null;
   try{data=await pcFetch('/api/to-review')}catch(error){failure=error}
   if(load!==PC_REVIEW.read)return;
+  // While a save is out its reply decides what the screen shows, so a read waits for it and is then read again.
+  if(PC_REVIEW.saving){await PC_REVIEW.settled;if(load!==PC_REVIEW.read)return}
  }while(seen!==PC_REVIEW.write);
  PC_REVIEW.reading=false;
  const held=pcReviewHeld();
