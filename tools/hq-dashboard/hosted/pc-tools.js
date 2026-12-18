@@ -280,9 +280,10 @@ let PC_REVIEW_AGENT='';
 /* Who may draw, so that a late reply can never overwrite newer state:
    read: only the newest list read draws; a superseded one returns having touched nothing.
    write: counts save replies; a read that was in flight across one is read again.
-   saving: one save at a time. notice: the last confirmed outcome, kept until a list shows it.
+   saving, shown: one save at a time, and no next answer until the screen shows the last one.
+   notice: the last confirmed outcome, kept until a list shows it.
    drafts, picked, answered: what the user typed, selected and was told, by job, so a redraw keeps it. */
-const PC_REVIEW={read:0,reading:false,write:0,saving:false,data:null,notice:'',heading:0,
+const PC_REVIEW={read:0,reading:false,write:0,shown:0,saving:false,data:null,notice:'',heading:0,
  drafts:new Map(),picked:new Set(),answered:new Map()};
 
 function pcReviewCount(){
@@ -293,10 +294,12 @@ function pcReviewCount(){
  $('#to-review-bulk').hidden=!left;
 }
 
-/* aria-disabled rather than disabled: a disabled button drops keyboard focus. */
+const pcReviewBusy=()=>PC_REVIEW.saving||PC_REVIEW.shown<PC_REVIEW.write;
+
+/* aria-disabled rather than disabled: a disabled button drops keyboard focus. Reading again is always safe. */
 function pcReviewLock(){
- for(const button of $('#v-to-review').querySelectorAll('button')){
-  if(PC_REVIEW.saving)button.setAttribute('aria-disabled','true');else button.removeAttribute('aria-disabled');
+ for(const button of $('#v-to-review').querySelectorAll('button:not([data-key="list|retry"])')){
+  if(pcReviewBusy())button.setAttribute('aria-disabled','true');else button.removeAttribute('aria-disabled');
  }
 }
 
@@ -304,17 +307,22 @@ function pcReviewLock(){
 function pcReviewKeys(box,owner){
  for(const element of box.querySelectorAll('[data-part]'))element.dataset.key=owner+'|'+element.dataset.part;
 }
+/* Focus moves for one reason only: the control the user is on went away, removed or hidden.
+   No request remembers where focus should go, so no late reply can pull it anywhere. */
 function pcReviewHeld(){
  const at=document.activeElement;
- if(!$('#v-to-review').contains(at)||!at.dataset.key)return null;
- return {key:at.dataset.key,start:at.selectionStart,end:at.selectionEnd};
+ if(!$('#v-to-review').contains(at))return null;
+ return {element:at,key:at.dataset.key,start:at.selectionStart,end:at.selectionEnd};
 }
 function pcReviewFocusStatus(){const status=$('#to-review-status');status.tabIndex=-1;status.focus()}
-function pcReviewRestore(held){
- if(!held||document.activeElement!==document.body)return;
+function pcReviewKeep(held,preferred){
+ if(!held||![held.element,document.body].includes(document.activeElement))return;
+ const gone=element=>!element||!element.isConnected||element.disabled||!!element.closest('[hidden]');
+ if(!gone(held.element))return;
  const find=key=>Array.from($('#v-to-review').querySelectorAll('[data-key]')).find(element=>element.dataset.key===key);
- const target=find(held.key)||find(held.key.slice(0,held.key.lastIndexOf('|'))+'|result');
- if(!target||target.disabled||target.hidden)return pcReviewFocusStatus();
+ const key=held.key||'';
+ const target=preferred||find(key)||find(key.slice(0,key.lastIndexOf('|'))+'|result');
+ if(gone(target))return pcReviewFocusStatus();
  target.focus();
  if(held.start!=null&&target.setSelectionRange)target.setSelectionRange(held.start,held.end);
 }
@@ -341,14 +349,18 @@ function pcReviewState(job,answer){
    'Skipped. Skipping adds nothing to your tracker, and it won’t be listed for review again.':''};
 }
 
-/* Relocation, visa and sponsorship facts exactly as the row carries them. */
+/* Relocation, visa and sponsorship facts exactly as the row carries them. A statement is only called
+   support when the row says support was found: the reasons alone can also be refusals. */
+const PC_RELOCATION={offered:'Relocation assistance offered',declined:'Relocation assistance declined',
+ unknown:'Relocation assistance not confirmed (needs human check)'};
 function pcReviewSupport(job){
  const list=rows=>(Array.isArray(rows)?rows:[]).map(([kind,excerpt,field])=>
   `${esc(kind)} (${esc(field)}) · ${esc(excerpt)}`).join('<br>');
  const visa=list(job.visa_reasons)||esc(job.visa_evidence||''),relocation=list(job.relocation_reasons);
+ const moving=Object.hasOwn(PC_RELOCATION,job.relocation_status)?PC_RELOCATION[job.relocation_status]:'';
  return `${job.sponsorship_note?`<p>${esc(job.sponsorship_note)}</p>`:''}
-  ${visa?`<p><strong>Visa or work-permit support</strong><br>${visa}</p>`:''}
-  ${relocation?`<p><strong>Relocation assistance${job.relocation_status==='unknown'?' (needs human check)':''}</strong><br>${relocation}</p>`:''}`;
+  ${visa?`<p><strong>${job.visa_evidence?'Visa or work-permit support':'Visa or work-permit statements'}</strong><br>${visa}</p>`:''}
+  ${moving||relocation?`<p><strong>${moving||'Relocation statements'}</strong>${relocation?'<br>'+relocation:''}</p>`:''}`;
 }
 
 /* One builder for open, pending and answered cards. */
@@ -407,8 +419,8 @@ function pcReviewCard(job){
 }
 
 /* A fully confirmed answer: redraw those cards where they are. */
-function pcReviewAnswered(identities,choice,pressed){
- const jobs=$('#to-review-jobs'),at=document.activeElement,held=pcReviewHeld();
+function pcReviewAnswered(identities,choice){
+ const jobs=$('#to-review-jobs'),held=pcReviewHeld();
  let first=null,own=null;
  for(const identity of identities){
   PC_REVIEW.answered.set(identity,choice);
@@ -417,26 +429,23 @@ function pcReviewAnswered(identities,choice,pressed){
  }
  for(const card of Array.from(jobs.querySelectorAll('article[data-identity]'))){
   if(!identities.includes(card.dataset.identity))continue;
-  // The answer removes the form and the checkbox; focus on either moves to that card's result.
-  const mine=card.contains(at)&&!!at.closest('form,.review-select');
+  // The answer removes the form and the checkbox; focus on either belongs on that card's result.
+  const mine=!!held&&card.contains(held.element)&&!!held.element.closest('form,.review-select');
   const next=pcReviewCard(card.reviewJob);
   card.replaceWith(next);
   const result=next.querySelector('.review-result');
   if(mine)own=result;
   first=first||result;
  }
+ PC_REVIEW.shown=PC_REVIEW.write;
  pcReviewCount();
  pcReviewLock();
- // Otherwise only someone still on the button they pressed is moved; anyone who went elsewhere stays there.
- if(own)own.focus();
- else if(at===pressed||at===document.body)first?.focus();
- else pcReviewRestore(held);
+ // A bulk control that hid with the last open job hands over to the first answer.
+ pcReviewKeep(held,own||(held&&!held.key?first:null));
 }
 
 async function pcReviewSave(path,payload,note=''){
- if(PC_REVIEW.saving)return;
- const pressed=document.activeElement?.tagName==='BUTTON'?document.activeElement:document.body;
- const from={element:pressed,key:pressed.dataset.key};
+ if(pcReviewBusy())return;
  PC_REVIEW.saving=true;
  pcReviewLock();
  let result,failure=null;
@@ -447,9 +456,11 @@ async function pcReviewSave(path,payload,note=''){
  PC_REVIEW.saving=false;
  // Any list read still in flight may predate this save.
  PC_REVIEW.write++;
- pcReviewLock();
  if(path!=='answer'){
   if(failure){
+   // Nothing to show but the message, so the screen is as current as it will get.
+   PC_REVIEW.shown=PC_REVIEW.write;
+   pcReviewLock();
    if(PC_REVIEW.reading)PC_REVIEW.notice=failure.message;else $('#to-review-status').textContent=failure.message;
    return;
   }
@@ -458,13 +469,13 @@ async function pcReviewSave(path,payload,note=''){
   PC_REVIEW.notice='Couldn’t confirm that save: '+failure.message+note;
  }else if(result.answered===payload.identities.length){
   PC_REVIEW.notice=(result.answered===1?'1 answer saved.':result.answered+' answers saved.')+note;
-  if(PC_REVIEW.data)return pcReviewAnswered(payload.identities,payload.choice,pressed);
+  if(PC_REVIEW.data)return pcReviewAnswered(payload.identities,payload.choice);
  }else{
   // Another tab or an earlier try answered some of these, possibly differently.
   PC_REVIEW.notice=(result.answered?`${result.answered} of ${payload.identities.length} answers saved; the rest were already answered.`:
    'Already answered earlier. Nothing changed.')+note;
  }
- return pcReviewRefresh(from);
+ return pcReviewRefresh();
 }
 
 const SOURCE_STATES={blocked:'Blocked',unavailable:'Unavailable',incomplete:'Not fully read',quiet:'Quiet',ok:'Read'};
@@ -486,9 +497,8 @@ function pcSourceHealth(sources){
    esc(source.state==='quiet'?'reached, no postings.':source.state==='ok'?source.found+' found.':source.reason)}</li>`).join('')}</ul>`;
 }
 
-/* Read the list and draw it. `from` is the button a save was pressed on: only the read that shows the
-   outcome may move focus to it, and only if the user is still there. */
-async function pcReviewRefresh(from=null){
+/* Read the list and draw it. */
+async function pcReviewRefresh(){
  const load=++PC_REVIEW.read;
  const status=$('#to-review-status'),jobs=$('#to-review-jobs');
  PC_REVIEW.reading=true;
@@ -502,15 +512,15 @@ async function pcReviewRefresh(from=null){
   if(load!==PC_REVIEW.read)return;
  }while(seen!==PC_REVIEW.write);
  PC_REVIEW.reading=false;
- const at=document.activeElement,held=pcReviewHeld();
- const follow=from&&(at===from.element||at===document.body||!!from.key&&at.dataset.key===from.key);
+ const held=pcReviewHeld();
  try{
   if(failure)throw failure;
   pcReviewDraw(data);
  }catch(error){pcReviewFailed(error)}
+ PC_REVIEW.shown=seen;
  jobs.removeAttribute('aria-busy');
  pcReviewLock();
- if(follow)pcReviewFocusStatus();else pcReviewRestore(held);
+ pcReviewKeep(held);
 }
 
 function pcReviewFailed(error){
@@ -535,7 +545,6 @@ function pcReviewDraw(data){
  PC_REVIEW.data=data;
  // This list is newer than every answer given so far.
  PC_REVIEW.answered.clear();
- PC_REVIEW.picked=new Set(data.jobs.map(job=>job.identity).filter(identity=>PC_REVIEW.picked.has(identity)));
  PC_REVIEW_AGENT=data.agent_status?' Search agent: '+data.agent_status:'';
  pcSourceHealth(data.sources||[]);
  const health=$('#to-review-sources summary');
@@ -598,7 +607,7 @@ function pcReviewDraw(data){
 
 $('#to-review-bulk').addEventListener('click',event=>{
  const choice=event.target.closest('[data-review-bulk]')?.dataset.reviewBulk;
- if(!choice||PC_REVIEW.saving)return;
+ if(!choice||pcReviewBusy())return;
  let identities=Array.from(document.querySelectorAll('.review-check:checked'),input=>input.value);
  if(!identities.length){$('#to-review-status').textContent='Select at least one job first.';return}
  // The server rejects a whole skip that includes a started Add, so leave those out and say so.

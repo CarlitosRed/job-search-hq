@@ -3001,7 +3001,8 @@ class IntegrationSQLite(Integration):
                 expect(card(name).locator('.chip')).to_have_text('Eligibility not confirmed')
                 expect(card(name)).not_to_contain_text('Never shown')
             for text in ('Likely ineligible', verdict['reason'], quote, 'Foreign review', 'Sponsorship: fictional.',
-                         'visa (description) · We sponsor visas', 'Relocation assistance (needs human check)',
+                         'visa (description) · We sponsor visas',
+                         'Relocation assistance not confirmed (needs human check)',
                          'relocation (description) · Moving help'):
                 expect(card('Unlikely')).to_contain_text(text)
             expect(card('Unclear')).to_contain_text('Home review')
@@ -3016,6 +3017,93 @@ class IntegrationSQLite(Integration):
                 expect(card(name).locator('.review-result')).to_be_visible()
                 expect(card(name)).to_contain_text(quote)
             expect(card('Unlikely')).to_contain_text('Likely ineligible')
+            browser.close()
+
+    def test_review_counterexamples_from_review_of_900c1f5_browser(self):
+        # CHQ-109: focus moves only when its control goes away; no answer until the screen shows the last one.
+        from playwright.sync_api import expect, sync_playwright
+
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, ('Alpha', 'Bravo', 'Cara'))
+            filters = [dict(id='f1', kind='title_drop', value='intern', why='Fictional.', state='suggested')]
+            posts = []
+            page.route('**/api/to-review', lambda route: state['reads'].append(route) if state['hold'] else (
+                route.fulfill(status=503, json=dict(error='Fictional outage.')) if state['down'] else
+                route.fulfill(json=dict(self.listed(state['rows']), suggestions=filters))))
+            page.route('**/api/to-review/filter', lambda route: posts.append(route))
+            page.locator('#to-review-tab').click()
+            status, skip = page.locator('#to-review-status'), page.locator('[data-review-bulk="no"]')
+
+            # While a partial save is being re-read, nothing else can be answered and focus stays put.
+            for name in ('Alpha', 'Bravo'):
+                card(name).locator('.review-check').check()
+            skip.focus()
+            page.keyboard.press('Enter')
+            save = held('saves')
+            state['hold'] = True
+            save.fulfill(json=dict(ok=True, answered=1))
+            read = held('reads')
+            state['hold'] = False
+            card('Cara').get_by_role('button', name='Skip').dispatch_event('click')
+            read.fulfill(json=self.listed(state['rows']))
+            expect(status).to_contain_text('1 of 2 answers saved')
+            expect(skip).to_be_focused()
+            self.assertEqual(state['saves'], [])
+
+            # A selection survives the job leaving the list and coming back.
+            rows = state['rows']
+            state['rows'] = rows[1:]
+            page.evaluate('() => pcReviewRefresh()')
+            expect(card('Alpha')).to_have_count(0)
+            state['rows'] = rows
+            page.evaluate('() => pcReviewRefresh()')
+            expect(card('Alpha').locator('.review-check')).to_be_checked()
+
+            # A filter saved but not yet shown cannot be sent again.
+            approve = page.get_by_role('button', name='Approve')
+            approve.focus()
+            page.keyboard.press('Enter')
+            for _ in range(100):
+                if posts:
+                    break
+                page.wait_for_timeout(50)
+            state['hold'] = True
+            posts.pop().fulfill(json=dict(ok=True))
+            read = held('reads')
+            state['hold'] = False
+            page.keyboard.press('Enter')
+            page.wait_for_timeout(300)
+            self.assertEqual(posts, [])
+            filters[0]['state'] = 'approved'
+            read.fulfill(json=dict(self.listed(rows), suggestions=filters))
+            expect(status).to_contain_text('Filter choice saved.')
+            expect(status).to_be_focused()
+
+            # A focused control hidden with its container is not left on the page body.
+            summary = page.locator('#to-review-filtered summary')
+            summary.focus()
+            state['down'] = True
+            page.evaluate('() => pcReviewRefresh()')
+            expect(status).to_be_focused()
+            state['down'] = False
+            page.evaluate('() => pcReviewRefresh()')
+            for name in ('Alpha', 'Bravo', 'Cara'):
+                card(name).locator('.review-check').check()
+            skip.click()
+            save = held('saves')
+            page.locator('#to-review-note').focus()
+            save.fulfill(json=dict(ok=True, answered=3))
+            expect(card('Alpha').locator('.review-result')).to_be_focused()
+
+            # Relocation and visa headings say what the row says, never more.
+            rows[0].update(relocation_status='declined', relocation_reasons=[['REFUSAL', 'No moving help', 'description']],
+                           visa_reasons=[['REFUSAL', 'We cannot sponsor', 'description']])
+            rows[1].update(relocation_status='unknown')
+            page.evaluate('() => pcReviewRefresh()')
+            expect(card('Alpha')).to_contain_text('Relocation assistance declined')
+            expect(card('Alpha')).to_contain_text('Visa or work-permit statements')
+            expect(card('Alpha')).not_to_contain_text('work-permit support')
+            expect(card('Bravo')).to_contain_text('Relocation assistance not confirmed (needs human check)')
             browser.close()
 
     def test_posting_review_uses_evidence_titles_and_legacy_source_labels_browser(self):
