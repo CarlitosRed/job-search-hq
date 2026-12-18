@@ -301,6 +301,8 @@ function pcReviewLock(){
  for(const button of $('#v-to-review').querySelectorAll('button:not([data-key="list|retry"])')){
   if(pcReviewBusy())button.setAttribute('aria-disabled','true');else button.removeAttribute('aria-disabled');
  }
+ // Notes stay as sent while a save is out; read-only keeps focus, unlike disabled.
+ for(const input of $('#v-to-review').querySelectorAll('input[name="reason"],#to-review-note'))input.readOnly=pcReviewBusy();
 }
 
 /* Every control that a redraw replaces carries data-key, so the user can be put back on it. */
@@ -357,9 +359,10 @@ function pcReviewSupport(job){
  const list=rows=>(Array.isArray(rows)?rows:[]).map(([kind,excerpt,field])=>
   `${esc(kind)} (${esc(field)}) · ${esc(excerpt)}`).join('<br>');
  const visa=list(job.visa_reasons)||esc(job.visa_evidence||''),relocation=list(job.relocation_reasons);
+ const offers=(Array.isArray(job.visa_reasons)?job.visa_reasons:[]).every(reason=>String(reason[0]).toUpperCase()==='OFFER');
  const moving=Object.hasOwn(PC_RELOCATION,job.relocation_status)?PC_RELOCATION[job.relocation_status]:'';
  return `${job.sponsorship_note?`<p>${esc(job.sponsorship_note)}</p>`:''}
-  ${visa?`<p><strong>${job.visa_evidence?'Visa or work-permit support':'Visa or work-permit statements'}</strong><br>${visa}</p>`:''}
+  ${visa?`<p><strong>${job.visa_evidence&&offers?'Visa or work-permit support':'Visa or work-permit statements'}</strong><br>${visa}</p>`:''}
   ${moving||relocation?`<p><strong>${moving||'Relocation statements'}</strong>${relocation?'<br>'+relocation:''}</p>`:''}`;
 }
 
@@ -457,14 +460,9 @@ async function pcReviewSave(path,payload,note=''){
  // Any list read still in flight may predate this save.
  PC_REVIEW.write++;
  if(path!=='answer'){
-  if(failure){
-   // Nothing to show but the message, so the screen is as current as it will get.
-   PC_REVIEW.shown=PC_REVIEW.write;
-   pcReviewLock();
-   if(PC_REVIEW.reading)PC_REVIEW.notice=failure.message;else $('#to-review-status').textContent=failure.message;
-   return;
-  }
-  PC_REVIEW.notice=path==='restore'?'Job restored to review.':'Filter choice saved.';
+  // A lost reply may still have been committed, so only a fresh list ends the hold.
+  if(failure)PC_REVIEW.notice='Couldn’t confirm that change: '+failure.message;
+  else PC_REVIEW.notice=path==='restore'?'Job restored to review.':'Filter choice saved.';
  }else if(failure){
   PC_REVIEW.notice='Couldn’t confirm that save: '+failure.message+note;
  }else if(result.answered===payload.identities.length){

@@ -3106,6 +3106,63 @@ class IntegrationSQLite(Integration):
             expect(card('Bravo')).to_contain_text('Relocation assistance not confirmed (needs human check)')
             browser.close()
 
+    def test_review_counterexamples_from_review_of_58e922e_browser(self):
+        # CHQ-109: a lost reply is read again, notes stay as sent, headings match the reasons shown.
+        from playwright.sync_api import expect, sync_playwright
+
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, ('Alpha', 'Bravo'))
+            filters = [dict(id='f1', kind='title_drop', value='intern', why='Fictional.', state='suggested')]
+            posts = []
+            page.route('**/api/to-review', lambda route: state['reads'].append(route) if state['hold'] else
+                       route.fulfill(json=dict(self.listed(state['rows']), suggestions=filters)))
+            page.route('**/api/to-review/filter', lambda route: posts.append(route))
+            page.locator('#to-review-tab').click()
+            status = page.locator('#to-review-status')
+
+            # A newer note cannot be typed while the answer is out, so none can be dropped.
+            note = card('Alpha').locator('[name="reason"]')
+            note.fill('first note')
+            card('Alpha').get_by_role('button', name='Skip').click()
+            save = held('saves')
+            self.assertEqual(save.request.post_data_json['reason'], 'first note')
+            expect(note).to_have_attribute('readonly', '')
+            expect(page.locator('#to-review-note')).to_have_attribute('readonly', '')
+            save.fulfill(json=dict(ok=True, answered=1))
+            expect(card('Alpha').locator('.review-result')).to_be_visible()
+            expect(page.locator('#to-review-note')).not_to_have_attribute('readonly', '')
+
+            # A filter whose reply is lost is not sent again until the list is read.
+            approve = page.get_by_role('button', name='Approve')
+            approve.focus()
+            page.keyboard.press('Enter')
+            for _ in range(100):
+                if posts:
+                    break
+                page.wait_for_timeout(50)
+            state['hold'] = True
+            posts.pop().abort()
+            read = held('reads')
+            state['hold'] = False
+            page.keyboard.press('Enter')
+            page.wait_for_timeout(300)
+            self.assertEqual(posts, [])
+            filters[0]['state'] = 'approved'
+            read.fulfill(json=dict(self.listed(state['rows'][1:]), suggestions=filters))
+            expect(status).to_contain_text('Couldn’t confirm that change')
+            expect(page.get_by_role('button', name='Undo approval')).to_be_visible()
+
+            # A visa restriction is never headed as support, even next to a support excerpt.
+            state['rows'][1].update(visa_evidence='We sponsor visas',
+                                    visa_reasons=[['RESTRICTION', 'Must already hold a permit', 'description']])
+            page.evaluate('() => pcReviewRefresh()')
+            expect(card('Bravo')).to_contain_text('Visa or work-permit statements')
+            expect(card('Bravo')).not_to_contain_text('work-permit support')
+            state['rows'][1]['visa_reasons'] = [['OFFER', 'We sponsor visas', 'description']]
+            page.evaluate('() => pcReviewRefresh()')
+            expect(card('Bravo')).to_contain_text('Visa or work-permit support')
+            browser.close()
+
     def test_posting_review_uses_evidence_titles_and_legacy_source_labels_browser(self):
         from playwright.sync_api import expect, sync_playwright
 
