@@ -3264,7 +3264,7 @@ class IntegrationSQLite(Integration):
                 snap = f'snap{server["clock"]}'
                 server['snaps'][snap] = server['clock']
                 suggestions = [] if server['filter'] == 'rejected' else [
-                    dict(id='f1', kind='title_drop', value='intern', why='Fictional.', state=server['filter'])]
+                    dict(id=1, kind='title_drop', value='intern', why='Fictional.', state=server['filter'])]
                 dropped = [] if server['restored'] else [dict(
                     identity='Eve', title='Eve', company='Example Company', link='https://example.com/Eve',
                     reason='Out of reach.', fit_check='out_of_reach')]
@@ -3322,7 +3322,7 @@ class IntegrationSQLite(Integration):
                 page.locator('#to-review-jobs article').first.wait_for()
                 page.evaluate('() => { document.querySelector("#to-review-filtered").open = true }')
                 server['live'] = True
-                picked, previous = {}, set()
+                picked, previous, shown_results = {}, set(), set()
 
                 def view():
                     return page.evaluate('''() => ({cards: [...document.querySelectorAll('#to-review-jobs article[data-identity]')]
@@ -3363,6 +3363,10 @@ class IntegrationSQLite(Integration):
                             server['violations'].append(f'selection of {card["id"]} changed')
                     if state['bulk'] != server['bulk_note']:
                         server['violations'].append(f'bulk note is {state["bulk"]!r}, expected {server["bulk_note"]!r}')
+                    for gone in shown_results - present:
+                        server['violations'].append(f'the confirmed result of {gone} left the screen')
+                    shown_results.clear()
+                    shown_results.update(c['id'] for c in state['cards'] if not c['open'])
                     if not state['retry']:
                         for gone in previous - present:
                             if gone not in server['committed'] and gone != 'Eve':
@@ -3547,7 +3551,8 @@ class IntegrationSQLite(Integration):
                 browser.close()
         # A run that never exercised an action proves nothing about it.
         required = {'skip', 'add', 'bulk', 'approve', 'restore', 'retry', 'refresh', 'bulknote', 'type', 'pick',
-                    'read ok', 'read fails', 'answer ok', 'answer lost', 'answer partial', 'filter ok', 'restore ok'}
+                    'read ok', 'read fails', 'answer ok', 'answer lost', 'answer partial', 'filter ok', 'restore ok',
+                    'bulkadd', 'reject', 'undo'}
         self.assertEqual(required - set(coverage), set(), f'actions never run: {coverage}')
 
     def test_review_screen_shows_exactly_what_each_row_field_says_browser(self):
@@ -3714,6 +3719,34 @@ class IntegrationSQLite(Integration):
             save.fulfill(json=dict(ok=True, answered=1))
             expect(card('Dora').get_by_role('button', name='Skip')).to_be_visible()
             expect(card('Cara').locator('.review-result')).to_be_visible()
+            browser.close()
+
+    def test_review_counterexample_from_review_of_6cb880a_browser(self):
+        # CHQ-109: a failed replacement read must not remove a confirmed result; Try again sits above it.
+        from playwright.sync_api import expect, sync_playwright
+
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, ('Alpha', 'Bravo'))
+            page.locator('#to-review-tab').click()
+            expect(card('Bravo')).to_be_visible()
+            card('Alpha').get_by_role('button', name='Skip').click()
+            save = held('saves')
+            state['hold'] = True
+            page.evaluate('() => { pcReviewRefresh() }')
+            held('reads')  # never answered: the next read decides
+            state['hold'] = False
+            state['down'] = True
+            state['rows'] = state['rows'][1:]
+            save.fulfill(json=dict(ok=True, answered=1))
+            expect(card('Alpha').locator('.review-result')).to_be_visible()
+            page.evaluate('() => { pcReviewRefresh() }')
+            expect(page.get_by_role('button', name='Try again')).to_be_visible()
+            expect(card('Alpha').locator('.chip')).to_have_text('Skipped')
+            expect(card('Alpha').locator('.review-result')).to_be_visible()
+            state['down'] = False
+            page.get_by_role('button', name='Try again').click()
+            expect(card('Bravo')).to_be_visible()
+            expect(card('Alpha').locator('.chip')).to_have_text('Skipped')
             browser.close()
 
     def test_posting_review_uses_evidence_titles_and_legacy_source_labels_browser(self):

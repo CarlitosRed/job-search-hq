@@ -557,7 +557,8 @@ function pcReviewFailed(error){
  retry.textContent='Try again';
  retry.dataset.key='list|retry';
  retry.onclick=()=>pcReviewRefresh();
- jobs.replaceChildren(retry);
+ // Confirmed results are facts, not stale controls: they stay under the Try again button.
+ jobs.replaceChildren(retry,...Array.from(PC_REVIEW.answered.values(),entry=>pcReviewCard(entry.job)));
 }
 
 function pcReviewDraw(data){
