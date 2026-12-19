@@ -282,8 +282,9 @@ let PC_REVIEW_AGENT='';
    write: counts save replies; a read that was in flight across one is read again.
    saving, shown: one save at a time, and no next answer until the screen shows the last one.
    notice: the last confirmed outcome, kept until a list shows it.
+   spent: the bulk note a taken request carried, until the box is emptied of it.
    drafts, picked, answered: what the user typed, selected and was told, by job, so a redraw keeps it. */
-const PC_REVIEW={read:0,reading:false,write:0,shown:0,saving:false,settled:null,release:null,spent:false,order:[],data:null,notice:'',heading:0,
+const PC_REVIEW={read:0,reading:false,write:0,shown:0,saving:false,settled:null,release:null,spent:'',order:[],data:null,notice:'',heading:0,
  drafts:new Map(),picked:new Set(),answered:new Map()};
 
 function pcReviewCount(){
@@ -425,16 +426,16 @@ function pcReviewCard(job){
  return card;
 }
 
-/* The bulk note belongs to the batch that used it: once the server took any answer from that batch, it is spent. */
+/* A note is used up only by a request that carried it and that the server took. Add carries none. */
 function pcReviewSpend(){
- if(!PC_REVIEW.spent)return;
- PC_REVIEW.spent=false;
- $('#to-review-note').value='';
+ const box=$('#to-review-note');
+ if(PC_REVIEW.spent&&box.value.trim()===PC_REVIEW.spent)box.value='';
+ PC_REVIEW.spent='';
 }
 
 /* A fully confirmed answer: redraw those cards where they are. Any list read still out is read again
    afterwards and keeps these results in place (pcReviewDraw). */
-function pcReviewAnswered(identities,choice){
+function pcReviewAnswered(identities,choice,carried){
  const jobs=$('#to-review-jobs'),held=pcReviewHeld();
  let first=null,own=null;
  pcReviewSpend();
@@ -442,7 +443,8 @@ function pcReviewAnswered(identities,choice){
   const identity=card.dataset.identity;
   if(!identities.includes(identity))continue;
   PC_REVIEW.answered.set(identity,{choice,job:card.reviewJob});
-  PC_REVIEW.drafts.delete(identity);
+  // Only the draft this request carried is used up; a bulk answer carries none of the cards' own.
+  if(carried&&(PC_REVIEW.drafts.get(identity)||'').trim()===carried)PC_REVIEW.drafts.delete(identity);
   PC_REVIEW.picked.delete(identity);
   // The answer removes the form and the checkbox; focus on either belongs on that card's result.
   const mine=!!held&&card.contains(held.element)&&!!held.element.closest('form,.review-select');
@@ -479,6 +481,8 @@ async function pcReviewSave(path,payload,note='',bulk=false){
  // Any list read still in flight may predate this save.
  PC_REVIEW.write++;
  PC_REVIEW.release();
+ // The note this request took with it from the bulk box, if the server took any answer.
+ if(bulk&&result?.answered>0)PC_REVIEW.spent=payload.reason;
  if(path!=='answer'){
   // A lost reply may still have been committed, so only a fresh list ends the hold.
   if(failure)PC_REVIEW.notice='Couldn’t confirm that change: '+failure.message;
@@ -487,11 +491,9 @@ async function pcReviewSave(path,payload,note='',bulk=false){
   PC_REVIEW.notice='Couldn’t confirm that save: '+failure.message+note;
  }else if(result.answered===payload.identities.length){
   PC_REVIEW.notice=(result.answered===1?'1 answer saved.':result.answered+' answers saved.')+note;
-  PC_REVIEW.spent=bulk;
-  if(PC_REVIEW.data)return pcReviewAnswered(payload.identities,payload.choice);
+  if(PC_REVIEW.data)return pcReviewAnswered(payload.identities,payload.choice,bulk?'':payload.reason);
  }else{
   // Another tab or an earlier try answered some of these, possibly differently.
-  PC_REVIEW.spent=bulk&&result.answered>0;
   PC_REVIEW.notice=(result.answered?`${result.answered} of ${payload.identities.length} answers saved; the rest were already answered.`:
    'Already answered earlier. Nothing changed.')+note;
  }
@@ -594,6 +596,8 @@ function pcReviewDraw(data){
  const dropped=data.filtered_out||[];
  filtered.querySelector('summary').textContent=`Filtered out (${dropped.length})`;
  filteredJobs.replaceChildren();
+ // A filtered-out row may have no identity and may repeat another, so its key is what it shows plus which copy.
+ const copies=new Map();
  for(const job of dropped){
   const card=document.createElement('article');
   card.className='review-posting';
@@ -610,7 +614,9 @@ function pcReviewDraw(data){
    restore.onclick=()=>pcReviewSave('restore',{identity:job.identity});
    card.append(restore);
   }
-  pcReviewKeys(card,'filtered:'+(job.identity||job.link));
+  const row=job.identity||JSON.stringify([job.link,job.title,job.company,job.reason]),copy=copies.get(row)||0;
+  copies.set(row,copy+1);
+  pcReviewKeys(card,'filtered:'+row+'#'+copy);
   filteredJobs.append(card);
  }
  filtered.hidden=false;

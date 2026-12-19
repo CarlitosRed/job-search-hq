@@ -3229,6 +3229,9 @@ class IntegrationSQLite(Integration):
     def test_review_random_interleavings_never_let_a_stale_reply_change_the_view_browser(self):
         # CHQ-109: replay random orders, delays, losses and failures of reads, saves, retries and filter replies
         # against the real page; after every step no stale reply may change controls, notes, selection or focus.
+        # Two rules are stated here from the user's side, not from the code: a note leaves its box only when a
+        # request the server took carried that text from that box; and every control on screen has its own key,
+        # so a redraw puts the user back on the same row, look-alike filtered-out rows included.
         # The page reports which snapshot it drew (the agent status carries the snapshot id), so the model knows
         # what was really drawn instead of assuming it.
         import random
@@ -3238,7 +3241,9 @@ class IntegrationSQLite(Integration):
         coverage = {}
         only = [int(n) for n in os.environ.get('CHQ_REVIEW_STRESS_ONLY', '').split(',') if n]
         # Seed 53 once failed on the drain step (the model forgot the user's own click on Try again); kept as a regression.
-        seeds = only or sorted({*range(1, int(os.environ.get('CHQ_REVIEW_STRESS_SEEDS', '6')) + 1), 53})
+        # Seed 7 reaches Try again often, so the default run covers it.
+        # Seed 16: a bulk Add must leave the typed Skip note alone.
+        seeds = only or sorted({*range(1, int(os.environ.get('CHQ_REVIEW_STRESS_SEEDS', '6')) + 1), 7, 16, 53})
         for seed in seeds:
             rng = random.Random(seed)
             server = dict(live=False, clock=0, committed={}, filter='suggested', restored=False, reads=[], saves=[],
@@ -3268,6 +3273,9 @@ class IntegrationSQLite(Integration):
                 dropped = [] if server['restored'] else [dict(
                     identity='Eve', title='Eve', company='Example Company', link='https://example.com/Eve',
                     reason='Out of reach.', fit_check='out_of_reach')]
+                # Rows the search filtered out carry no identity; copies of one posting share their link.
+                dropped = dropped + [dict(title='Twin', company='Example Company', link='https://example.com/Twin',
+                                          reason=why) for why in ('Too senior.', 'Foreign.', 'Foreign.')]
                 body = dict(jobs=rows(), remaining=0, sources=[], suggestions=suggestions, filtered_out=dropped,
                             agent_status=snap)
                 if server['live']:
@@ -3295,13 +3303,13 @@ class IntegrationSQLite(Integration):
                     already = rng.choice(ids) if mode == 'partial' else None
                     for i in ids:
                         server['committed'].setdefault(i, server['clock'] - 0.5 if i == already else server['clock'])
-                    item = ('answer', route, ids, len(ids), server['clock'], source, mode)
+                    item = ('answer', route, ids, len(ids), server['clock'], source, mode, payload['reason'])
                 elif url.endswith('/filter'):
                     server['filter'] = dict(approve='approved', undo='suggested', reject='rejected')[payload['action']]
-                    item = ('filter', route, [], 0, server['clock'], source, 'lost' if mode == 'lost' else 'ok')
+                    item = ('filter', route, [], 0, server['clock'], source, 'lost' if mode == 'lost' else 'ok', '')
                 else:
                     server['restored'] = True
-                    item = ('restore', route, [], 0, server['clock'], source, 'lost' if mode == 'lost' else 'ok')
+                    item = ('restore', route, [], 0, server['clock'], source, 'lost' if mode == 'lost' else 'ok', '')
                 server['saves'].append(item)
 
             notes = {}
@@ -3346,10 +3354,32 @@ class IntegrationSQLite(Integration):
                     page.wait_for_timeout(40)
 
                 def hold_focus():
-                    page.evaluate('() => { const a = document.activeElement; window.__held = a; window.__heldKey = a.dataset.key || "" }')
+                    page.evaluate('() => { window.__hold(document.activeElement) }')
+
+                # A filtered-out row is known by what it shows, and among look-alikes by its place.
+                page.evaluate('''() => {
+                    window.__row = element => {
+                        const row = element && element.closest('#to-review-filtered-jobs article');
+                        if (!row) return null;
+                        const like = [...row.parentElement.children].filter(other => other.textContent === row.textContent);
+                        return row.textContent + ' #' + like.indexOf(row);
+                    };
+                    window.__hold = element => {
+                        window.__held = element;
+                        window.__heldKey = element.dataset.key || '';
+                        window.__heldRow = window.__row(element);
+                    };
+                }''')
 
                 def check(step):
                     state = view()
+                    shared = page.evaluate('''() => { const keys = [...document.querySelectorAll('#v-to-review [data-key]')]
+                        .map(e => e.dataset.key); return keys.filter((key, at) => keys.indexOf(key) !== at) }''')
+                    if shared:
+                        server['violations'].append(f'controls share the key {shared[0]!r}')
+                    every = [c['id'] for c in state['cards']]
+                    if len(every) != len(set(every)):
+                        server['violations'].append(f'a job is on screen twice: {every}')
                     open_now = {c['id'] for c in state['cards'] if c['open']}
                     present = {c['id'] for c in state['cards']}
                     for card in state['cards']:
@@ -3392,9 +3422,13 @@ class IntegrationSQLite(Integration):
                         const inside = s.contains(a) && a !== s;
                         const successor = a.id === 'to-review-status' || (a.dataset.key || '') === key ||
                             (a.dataset.key || '') === owner + '|result' || (!key && (a.dataset.key || '').endsWith('|result'));
-                        const result = {alive, same: !h || a === h, inside, successor};
-                        if (!alive) { window.__held = a; window.__heldKey = a.dataset.key || '' }
+                        const row = window.__heldRow;
+                        const result = {alive, same: !h || a === h, inside, successor,
+                            row: alive || !row || a.id === 'to-review-status' || window.__row(a) === row};
+                        if (!alive) window.__hold(a);
                         return result }''')
+                    if not focus['row']:
+                        server['violations'].append('focus went to another filtered-out row')
                     if focus['alive'] and not focus['same']:
                         server['violations'].append('focus moved off a control that is still there')
                     if not focus['alive'] and not (focus['inside'] and focus['successor']):
@@ -3413,7 +3447,7 @@ class IntegrationSQLite(Integration):
                     return 'read ok'
 
                 def release_save(force=None):
-                    kind, route, ids, count, clock, source, mode = server['saves'].pop(0)
+                    kind, route, ids, count, clock, source, mode, carried = server['saves'].pop(0)
                     mode = force or mode
                     if mode == 'lost':
                         route.abort()
@@ -3431,11 +3465,13 @@ class IntegrationSQLite(Integration):
                             server['behind'] = None
                             server['floor'] = max(server['floor'], clock)
                             for i in ids:
-                                notes.pop(i, None)
                                 picked.pop(i, None)
-                        # The server took these answers, so the batch note they carried is spent.
-                        if source == 'bulk' and answered > 0:
-                            server['bulk_note'] = ''
+                        # Only a note this request carried, from the box it came from, is used up, and only once taken.
+                        if carried and answered > 0:
+                            if source == 'bulk' and server['bulk_note'].strip() == carried:
+                                server['bulk_note'] = ''
+                            if source == 'card' and notes.get(ids[0], '').strip() == carried:
+                                notes.pop(ids[0], None)
                     return f'{kind} {mode}'
 
                 def one(css):
@@ -3445,12 +3481,14 @@ class IntegrationSQLite(Integration):
                     state = view()
                     cards = [c for c in state['cards'] if c['open']]
                     options = ['refresh', 'refresh', 'focus', 'type', 'pick', 'bulknote']
+                    if page.locator('#to-review-filtered-jobs a:visible').count():
+                        options.append('filtered')
                     if cards:
                         options += ['skip', 'skip', 'add']
                     if one('[data-review-bulk="no"]').count():
                         options += ['bulk', 'bulkadd']
                     if state['retry']:
-                        options.append('retry')
+                        options += ['retry'] * 4  # the failure screen offers little else
                     for part in ('approve', 'reject', 'undo', 'restore'):
                         if one(f'[data-part="{part}"]').count():
                             options.append(part)
@@ -3479,6 +3517,10 @@ class IntegrationSQLite(Integration):
                         else:
                             page.locator(card).locator({'note': '[name="reason"]', 'check': '.review-check',
                                                         'no': '[data-part="no"]'}[choice]).focus()
+                        hold_focus()
+                    elif step == 'filtered':
+                        links = page.locator('#to-review-filtered-jobs a:visible')
+                        links.nth(rng.randrange(links.count())).focus()
                         hold_focus()
                     elif step == 'type' and target:
                         page.locator(card).locator('[name="reason"]').focus()
@@ -3552,7 +3594,7 @@ class IntegrationSQLite(Integration):
         # A run that never exercised an action proves nothing about it.
         required = {'skip', 'add', 'bulk', 'approve', 'restore', 'retry', 'refresh', 'bulknote', 'type', 'pick',
                     'read ok', 'read fails', 'answer ok', 'answer lost', 'answer partial', 'filter ok', 'restore ok',
-                    'bulkadd', 'reject', 'undo'}
+                    'bulkadd', 'reject', 'undo', 'filtered'}
         self.assertEqual(required - set(coverage), set(), f'actions never run: {coverage}')
 
     def test_review_screen_shows_exactly_what_each_row_field_says_browser(self):
@@ -3747,6 +3789,64 @@ class IntegrationSQLite(Integration):
             page.get_by_role('button', name='Try again').click()
             expect(card('Bravo')).to_be_visible()
             expect(card('Alpha').locator('.chip')).to_have_text('Skipped')
+            browser.close()
+
+    def test_review_counterexamples_from_review_of_06f54fa_browser(self):
+        # CHQ-109: only a note the request carried is used up; look-alike filtered-out rows keep their own focus.
+        from playwright.sync_api import expect, sync_playwright
+
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, ('Alpha', 'Bravo'))
+            page.locator('#to-review-tab').click()
+            expect(card('Bravo')).to_be_visible()
+            note, draft = page.locator('#to-review-note'), card('Alpha').locator('[name="reason"]')
+            everyone = [dict(r) for r in state['rows']]
+
+            # Add carries no note: neither the Skip note for the selection nor the card's own draft is used.
+            note.fill('batch note')
+            draft.fill('card note')
+            card('Alpha').locator('.review-check').check()
+            page.locator('[data-review-bulk="yes"]').click()
+            save = held('saves')
+            self.assertEqual(save.request.post_data_json['reason'], '')
+            save.fulfill(json=dict(ok=True, answered=1))
+            expect(card('Alpha').locator('.review-result')).to_be_visible()
+            expect(note).to_have_value('batch note')
+            # A later list that carries the job opens it again, with what was typed.
+            state['rows'] = [dict(r) for r in everyone]
+            page.evaluate('() => { pcReviewRefresh() }')
+            expect(draft).to_have_value('card note')
+
+            # A bulk Skip does not carry a card's draft.
+            card('Alpha').locator('.review-check').check()
+            page.locator('[data-review-bulk="no"]').click()
+            save = held('saves')
+            self.assertEqual(save.request.post_data_json['reason'], 'batch note')
+            save.fulfill(json=dict(ok=True, answered=1))
+            expect(card('Alpha').locator('.review-result')).to_be_visible()
+            expect(note).to_have_value('')
+            page.evaluate('() => { pcReviewRefresh() }')
+            expect(draft).to_have_value('card note')
+
+            # A card Skip carries its own draft, which is then used up.
+            card('Alpha').get_by_role('button', name='Skip').click()
+            held('saves').fulfill(json=dict(ok=True, answered=1))
+            expect(card('Alpha').locator('.review-result')).to_be_visible()
+            page.evaluate('() => { pcReviewRefresh() }')
+            expect(draft).to_have_value('')
+
+            # Two filtered-out copies of one posting: a redraw keeps the user on the copy they were on.
+            twins = [dict(title='Twin', company='Example Company', link='https://example.com/Twin', reason=why)
+                     for why in ('Too senior.', 'Foreign.')]
+            page.route('**/api/to-review', lambda route: route.fulfill(
+                json=dict(self.listed(state['rows']), filtered_out=twins)))
+            page.evaluate('() => { pcReviewRefresh() }')
+            expect(page.locator('#to-review-filtered summary')).to_have_text('Filtered out (2)')
+            page.locator('#to-review-filtered summary').click()
+            links = page.locator('#to-review-filtered-jobs article a')
+            links.nth(1).focus()
+            page.evaluate('() => pcReviewRefresh()')
+            expect(links.nth(1)).to_be_focused()
             browser.close()
 
     def test_posting_review_uses_evidence_titles_and_legacy_source_labels_browser(self):
