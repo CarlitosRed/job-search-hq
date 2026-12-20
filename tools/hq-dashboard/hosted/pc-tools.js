@@ -282,9 +282,9 @@ let PC_REVIEW_AGENT='';
    write: counts save replies; a read that was in flight across one is read again.
    saving, shown: one save at a time, and no next answer until the screen shows the last one.
    notice: the last confirmed outcome, kept until a list shows it.
-   spent: the bulk note a taken request carried, until the box is emptied of it.
+   unsure: note boxes ('' is the bulk one, else the job) whose note went out without a full confirmation.
    drafts, picked, answered: what the user typed, selected and was told, by job, so a redraw keeps it. */
-const PC_REVIEW={read:0,reading:false,write:0,shown:0,saving:false,settled:null,release:null,spent:'',order:[],data:null,notice:'',heading:0,
+const PC_REVIEW={read:0,reading:false,write:0,shown:0,saving:false,settled:null,release:null,unsure:new Map(),order:[],data:null,notice:'',heading:0,
  drafts:new Map(),picked:new Set(),answered:new Map()};
 
 function pcReviewCount(){
@@ -292,7 +292,8 @@ function pcReviewCount(){
  if(!PC_REVIEW.reading)PC_REVIEW.notice='';
  const left=$('#to-review-jobs').querySelectorAll('article:not([data-answered])').length;
  $('#to-review-status').textContent=(message?message+' ':'')+(left===1?'1 job left to review.':left+' jobs left to review.')+PC_REVIEW_AGENT;
- $('#to-review-bulk').hidden=!left;
+ // An unconfirmed bulk note stays on screen even when no job is left to send it with.
+ $('#to-review-bulk').hidden=!left&&!PC_REVIEW.unsure.has('');
 }
 
 const pcReviewBusy=()=>PC_REVIEW.saving||PC_REVIEW.shown<PC_REVIEW.write;
@@ -384,6 +385,7 @@ function pcReviewCard(job){
  const found=esc(job.found_by || 'Employer search'),heading='review-job-'+PC_REVIEW.heading++;
  const queue=job.queue==='foreign'?'Foreign review':job.queue==='home'?'Home review':'';
  const verdict=view.eligibility;
+ const unsure=PC_REVIEW.unsure.has(job.identity),sent=PC_REVIEW.drafts.get(job.identity)||'';
  const outside=(href,text,part)=>`<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" data-part="${part}">${text} <span class="sr">(opens a new tab)</span></a>`;
  card.innerHTML=`<div class="review-head"><h2 id="${heading}">${esc(job.title)} · ${esc(job.company)}</h2>
    <span class="chip ${view.tone}">${view.chip}</span></div>
@@ -405,7 +407,10 @@ function pcReviewCard(job){
    <label>Note if you skip (optional) <input class="inp" name="reason" maxlength="500" data-part="note"></label>
    <button class="btn" type="submit" value="yes" aria-describedby="${heading}" data-part="yes">${job.pending_yes?'Finish adding':'Add to tracker'}</button>
    <button class="btn ghost" type="submit" value="no" aria-describedby="${heading}" data-part="no" ${job.pending_yes?'disabled':''}>Skip</button>
-  </form>`}
+  </form>
+  <p class="review-state-note a" data-unsure ${unsure?'':'hidden'}>Not confirmed: this note may already be saved. Edit it, or choose to use it again, before skipping.
+   <button class="btn ghost" type="button" data-part="confirm">Use this note again</button></p>`}
+  ${answer&&unsure?`<p class="review-state-note a">Your note, not confirmed as saved: “${esc(sent)}”</p>`:''}
   <p class="review-result" tabindex="-1" data-part="result" ${answer?'':'hidden'}>${view.result}</p>`;
  pcReviewKeys(card,job.identity);
  if(answer)return card;
@@ -414,7 +419,14 @@ function pcReviewCard(job){
  check.checked=PC_REVIEW.picked.has(job.identity);
  check.onchange=()=>{if(check.checked)PC_REVIEW.picked.add(job.identity);else PC_REVIEW.picked.delete(job.identity)};
  form.elements.reason.value=PC_REVIEW.drafts.get(job.identity)||'';
- form.elements.reason.oninput=()=>{PC_REVIEW.drafts.set(job.identity,form.elements.reason.value)};
+ const mark=card.querySelector('[data-unsure]'),trust=()=>{PC_REVIEW.unsure.delete(job.identity);mark.hidden=true};
+ form.elements.reason.oninput=()=>{PC_REVIEW.drafts.set(job.identity,form.elements.reason.value);trust()};
+ mark.querySelector('button').onclick=()=>{
+  if(pcReviewBusy())return;
+  const held=pcReviewHeld();
+  trust();
+  pcReviewKeep(held,form.elements.reason);
+ };
  // Enter in the note must not pick an answer for the owner.
  form.elements.reason.onkeydown=event=>{if(event.key==='Enter')event.preventDefault()};
  form.onsubmit=event=>{
@@ -426,25 +438,39 @@ function pcReviewCard(job){
  return card;
 }
 
-/* A note is used up only by a request that carried it and that the server took. Add carries none. */
-function pcReviewSpend(){
- const box=$('#to-review-note');
- if(PC_REVIEW.spent&&box.value.trim()===PC_REVIEW.spent)box.value='';
- PC_REVIEW.spent='';
+/* A note is used up only when a full reply confirms the request that carried it. After a lost or partial
+   reply it stays, unconfirmed, and nothing sends it again until the user edits it or chooses to. */
+function pcReviewSettle(payload,result,bulk,titles){
+ if(!payload.reason)return; // Add, filter and restore carry no note.
+ const box=bulk?'':payload.identities[0];
+ if(result?.answered!==payload.identities.length)PC_REVIEW.unsure.set(box,titles);
+ else{
+  PC_REVIEW.unsure.delete(box);
+  if(bulk)$('#to-review-note').value='';else PC_REVIEW.drafts.delete(box);
+ }
+ pcReviewMarks();
+}
+
+/* Marks show as soon as the reply lands, before any list read. The bulk mark names the jobs it was sent with. */
+function pcReviewMarks(){
+ const titles=PC_REVIEW.unsure.get(''),mark=$('#to-review-note-unsure');
+ mark.hidden=!titles;
+ for(const card of $('#to-review-jobs').querySelectorAll('article[data-identity]')){
+  const own=card.querySelector('[data-unsure]');
+  if(own)own.hidden=!PC_REVIEW.unsure.has(card.dataset.identity);
+ }
+ mark.querySelector('span').textContent=titles?`Not confirmed: this note was sent with ${titles.join(', ')} and may already be saved. Edit it, or choose to use it again, before skipping.`:'';
 }
 
 /* A fully confirmed answer: redraw those cards where they are. Any list read still out is read again
    afterwards and keeps these results in place (pcReviewDraw). */
-function pcReviewAnswered(identities,choice,carried){
+function pcReviewAnswered(identities,choice){
  const jobs=$('#to-review-jobs'),held=pcReviewHeld();
  let first=null,own=null;
- pcReviewSpend();
  for(const card of Array.from(jobs.querySelectorAll('article[data-identity]'))){
   const identity=card.dataset.identity;
   if(!identities.includes(identity))continue;
   PC_REVIEW.answered.set(identity,{choice,job:card.reviewJob});
-  // Only the draft this request carried is used up; a bulk answer carries none of the cards' own.
-  if(carried&&(PC_REVIEW.drafts.get(identity)||'').trim()===carried)PC_REVIEW.drafts.delete(identity);
   PC_REVIEW.picked.delete(identity);
   // The answer removes the form and the checkbox; focus on either belongs on that card's result.
   const mine=!!held&&card.contains(held.element)&&!!held.element.closest('form,.review-select');
@@ -469,6 +495,12 @@ function pcReviewReenter(){
 
 async function pcReviewSave(path,payload,note='',bulk=false){
  if(pcReviewBusy())return;
+ if(payload.reason&&PC_REVIEW.unsure.has(bulk?'':payload.identities[0])){
+  $('#to-review-status').textContent='Nothing was sent. That note isn’t confirmed: edit it or choose “Use this note again”.';
+  return;
+ }
+ const titles=(payload.identities||[]).map(id=>
+  Array.from($('#to-review-jobs').querySelectorAll('article[data-identity]')).find(card=>card.dataset.identity===id)?.reviewJob.title||id);
  PC_REVIEW.saving=true;
  PC_REVIEW.settled=new Promise(resolve=>{PC_REVIEW.release=resolve});
  pcReviewLock();
@@ -481,8 +513,7 @@ async function pcReviewSave(path,payload,note='',bulk=false){
  // Any list read still in flight may predate this save.
  PC_REVIEW.write++;
  PC_REVIEW.release();
- // The note this request took with it from the bulk box, if the server took any answer.
- if(bulk&&result?.answered>0)PC_REVIEW.spent=payload.reason;
+ pcReviewSettle(payload,result,bulk,titles);
  if(path!=='answer'){
   // A lost reply may still have been committed, so only a fresh list ends the hold.
   if(failure)PC_REVIEW.notice='Couldn’t confirm that change: '+failure.message;
@@ -491,7 +522,7 @@ async function pcReviewSave(path,payload,note='',bulk=false){
   PC_REVIEW.notice='Couldn’t confirm that save: '+failure.message+note;
  }else if(result.answered===payload.identities.length){
   PC_REVIEW.notice=(result.answered===1?'1 answer saved.':result.answered+' answers saved.')+note;
-  if(PC_REVIEW.data)return pcReviewAnswered(payload.identities,payload.choice,bulk?'':payload.reason);
+  if(PC_REVIEW.data)return pcReviewAnswered(payload.identities,payload.choice);
  }else{
   // Another tab or an earlier try answered some of these, possibly differently.
   PC_REVIEW.notice=(result.answered?`${result.answered} of ${payload.identities.length} answers saved; the rest were already answered.`:
@@ -569,7 +600,6 @@ function pcReviewDraw(data){
  const filters=$('#to-review-filters'),suggestions=$('#to-review-suggestions');
  const filtered=$('#to-review-filtered'),filteredJobs=$('#to-review-filtered-jobs');
  PC_REVIEW.data=data;
- pcReviewSpend();
  // A job the list still carries is open again; the list wins.
  for(const job of data.jobs)PC_REVIEW.answered.delete(job.identity);
  PC_REVIEW_AGENT=data.agent_status?' Search agent: '+data.agent_status:'';
@@ -584,6 +614,14 @@ function pcReviewDraw(data){
  }
  PC_REVIEW.order=cards.map(card=>card.dataset.identity);
  jobs.replaceChildren(...cards);
+ // An unconfirmed card note whose job left the list is still the user's words: keep it on screen.
+ for(const [identity,titles] of PC_REVIEW.unsure){
+  if(!identity||PC_REVIEW.order.includes(identity))continue;
+  const left=document.createElement('p');
+  left.className='review-state-note a';
+  left.textContent=`Your note for ${titles[0]}, not confirmed as saved: “${PC_REVIEW.drafts.get(identity)||''}”`;
+  jobs.append(left);
+ }
  suggestions.replaceChildren();
  filters.hidden=!data.suggestions.length;
  pcReviewCount();
@@ -642,6 +680,15 @@ function pcReviewDraw(data){
   suggestions.append(card);
  }
 }
+
+$('#to-review-note').addEventListener('input',()=>{if(PC_REVIEW.unsure.delete(''))pcReviewMarks()});
+$('#to-review-note-unsure button').addEventListener('click',()=>{
+ if(pcReviewBusy())return;
+ const held=pcReviewHeld();
+ PC_REVIEW.unsure.delete('');
+ pcReviewMarks();
+ pcReviewKeep(held,$('#to-review-note'));
+});
 
 $('#to-review-bulk').addEventListener('click',event=>{
  const choice=event.target.closest('[data-review-bulk]')?.dataset.reviewBulk;
