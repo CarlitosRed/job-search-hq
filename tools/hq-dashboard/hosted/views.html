@@ -1,11 +1,10 @@
 <section id="v-to-review" role="tabpanel" aria-labelledby="to-review-tab" hidden><div class="tool-in">
  <h1 class="ov-title">To review</h1>
  <p id="to-review-status" role="status"></p>
+ <div id="to-review-notes" class="review-state-note a" hidden><p><strong>Notes not saved</strong></p><ul class="review-wording"></ul></div>
  <div id="to-review-bulk" class="review-actions" hidden>
   <button class="btn ghost" type="button" data-review-bulk="yes">Add selected to tracker</button>
   <button class="btn ghost" type="button" data-review-bulk="no">Skip selected</button>
-  <label>Note if you skip the selected jobs (optional) <input id="to-review-note" class="inp" maxlength="500"></label>
-  <p id="to-review-note-unsure" class="review-state-note a" hidden><span></span> <button class="btn ghost" type="button" data-key="bulk|confirm">Use this note again</button></p>
  </div>
  <div id="to-review-jobs"></div>
  <details id="to-review-filtered" hidden>
