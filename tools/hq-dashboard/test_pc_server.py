@@ -2097,7 +2097,7 @@ class ReviewOwnership(unittest.TestCase):
     WRITES = ('.textContent', '.innerHTML', '.replaceChildren', '.replaceWith', '.focus(', '.hidden=',
               '.value=', '.checked=', '.readOnly', '.setAttribute', '.removeAttribute', '.append(', '.remove(',
               '.open=', '.tabIndex')
-    STATE = re.compile(r'PC_REVIEW\.(drafts|picked|answered|unsure|names)(\.(set|delete|add|clear)\(|\[)')
+    STATE = re.compile(r'PC_REVIEW\.(drafts|picked|answered|unsure|allowed|names)(\.(set|delete|add|clear)\(|\[)')
     OWNERS = {'pcReviewDraw', 'pcReviewFailed', 'pcReviewAnswered', 'pcReviewLock', 'pcReviewKeep', 'pcReviewCount',
               'pcReviewSettle', 'pcReviewNotes'}
 
@@ -3228,8 +3228,10 @@ class IntegrationSQLite(Integration):
         # against the real page; after every step no stale reply may change controls, notes, selection or focus.
         # Rules stated here from the user's side, not from the code: a bulk Skip carries no note; a typed note
         # is on screen with its job and company until a full reply confirms the request that carried it, whatever
-        # else happens; after a lost or partial reply it says it is not confirmed and no Skip sends it until the
-        # user edits it or chooses to use it again; and every control on screen has its own key.
+        # else happens; after a lost or partial reply it says it is not confirmed, and stays so until a full reply
+        # or an edit, whatever else is pressed; no Skip sends it until the user edits it or chooses to use it
+        # again, and that choice is used up by one send; the list's heading never says the notes are unsaved,
+        # since some may be saved already; and every control on screen has its own key.
         # The page reports which snapshot it drew (the agent status carries the snapshot id), so the model knows
         # what was really drawn instead of assuming it.
         import random
@@ -3238,13 +3240,13 @@ class IntegrationSQLite(Integration):
         names = ('Alpha', 'Bravo', 'Cara', 'Dune')  # Dune is an unfinished Add
         coverage = {}
         only = [int(n) for n in os.environ.get('CHQ_REVIEW_STRESS_ONLY', '').split(',') if n]
-        # The extra seeds are there so the default run reaches every action (7 Try again, 14, 43 and 53 Undo, 28 use a note again).
-        seeds = only or sorted({*range(1, int(os.environ.get('CHQ_REVIEW_STRESS_SEEDS', '6')) + 1), 7, 14, 28, 43, 53})
+        # The extra seeds are there so the default run reaches every action (7 Try again, 13 and 14 Undo, 12 and 28 use a note again).
+        seeds = only or sorted({*range(1, int(os.environ.get('CHQ_REVIEW_STRESS_SEEDS', '6')) + 1), 7, 12, 13, 14, 28, 43, 53})
         for seed in seeds:
             rng = random.Random(seed)
             server = dict(live=False, clock=0, committed={}, filter='suggested', restored=False, reads=[], saves=[],
                           snaps={}, reply_seen=set(), behind=None, floor=0, drawn=0, drawn_seen=0, violations=[],
-                          source='card', unsure=set())
+                          source='card', unsure=set(), allowed=set())
             log = []
 
             def rows():
@@ -3287,12 +3289,12 @@ class IntegrationSQLite(Integration):
                 url = route.request.url
                 source = server['source']
                 # A Skip that carries a note loses its reply more often: that is the case the note rules are for.
-                mode = rng.choice(('ok', 'lost', 'lost', 'partial') if payload.get('reason') else ('ok', 'ok', 'lost', 'partial'))
+                mode = rng.choice(('ok', 'lost', 'lost', 'lost', 'partial') if payload.get('reason') else ('ok', 'ok', 'lost', 'partial'))
                 if url.endswith('/answer'):
                     ids = payload['identities']
                     if payload['choice'] == 'no' and 'Dune' in ids:
                         server['violations'].append('a Skip was sent that includes an unfinished Add')
-                    if payload['choice'] == 'no' and source == 'card' and ids[0] in server['unsure']:
+                    if payload['choice'] == 'no' and source == 'card' and ids[0] in server['unsure'] - server['allowed']:
                         server['violations'].append('a Skip went out while its note was unconfirmed')
                     if payload['choice'] == 'no':
                         wanted = '' if source == 'bulk' else notes.get(ids[0], '').strip()
@@ -3301,7 +3303,7 @@ class IntegrationSQLite(Integration):
                     # A partial reply means another tab had already answered one of them.
                     already = rng.choice(ids) if mode == 'partial' else None
                     # A lost reply may or may not have reached the database.
-                    for i in ids if mode != 'lost' or rng.random() < 0.5 else ():
+                    for i in ids if mode != 'lost' or rng.random() < 0.3 else ():
                         server['committed'].setdefault(i, server['clock'] - 0.5 if i == already else server['clock'])
                     item = ('answer', route, ids, len(ids), server['clock'], source, mode, payload['reason'])
                 elif url.endswith('/filter'):
@@ -3338,7 +3340,9 @@ class IntegrationSQLite(Integration):
                             note: a.querySelector('[name=reason]')?.value ?? null,
                             ro: a.querySelector('[name=reason]')?.readOnly ?? null,
                             picked: a.querySelector('.review-check')?.checked ?? null,
-                            unsure: !!a.querySelector('[data-unsure]:not([hidden])')})),
+                            unsure: !!a.querySelector('[data-unsure]:not([hidden])'),
+                            offer: [...a.querySelectorAll('[data-part="confirm"]')].some(b => b.getClientRects().length)})),
+                        heading: document.querySelector('#to-review-notes strong')?.innerText ?? '',
                         retry: !!document.querySelector('[data-key="list|retry"]'),
                         shared: document.querySelectorAll('#to-review-bulk input, #to-review-bulk textarea').length,
                         entries: [...document.querySelectorAll('#v-to-review li')]
@@ -3408,6 +3412,10 @@ class IntegrationSQLite(Integration):
                     for card in state['cards']:
                         if card['open'] and card['unsure'] != (card['id'] in server['unsure']):
                             server['violations'].append(f'the note of {card["id"]} is marked unconfirmed: {card["unsure"]}, expected otherwise')
+                        if card['open'] and card['offer'] != (card['id'] in server['unsure'] - server['allowed']):
+                            server['violations'].append(f'"use this note again" is offered for {card["id"]}: {card["offer"]}, expected otherwise')
+                    if 'not saved' in state['heading'].lower():
+                        server['violations'].append(f'the notes list is headed {state["heading"]!r}, though some may be saved')
                     for gone in shown_results - present:
                         server['violations'].append(f'the confirmed result of {gone} left the screen')
                     shown_results.clear()
@@ -3484,9 +3492,11 @@ class IntegrationSQLite(Integration):
                     # A note is used up only by a full reply to the request that carried it; anything less leaves it,
                     # unconfirmed.
                     if carried:
+                        server['allowed'].discard(ids[0])
                         if mode != 'ok':
                             server['unsure'].add(ids[0])
                         else:
+                            server['unsure'].discard(ids[0])
                             notes.pop(ids[0], None)
                     return f'{kind} {mode}'
 
@@ -3508,8 +3518,8 @@ class IntegrationSQLite(Integration):
                     for part in ('approve', 'reject', 'undo', 'restore'):
                         if one(f'[data-part="{part}"]').count():
                             options.append(part)
-                    if page.locator('#v-to-review [data-part="confirm"]:visible').count():
-                        options += ['confirm'] * 2
+                    if page.locator('#v-to-review [data-part="confirm"]:visible').count() or server['unsure']:
+                        options += ['confirm'] * 4
                     options += ['read'] * 3 if server['reads'] else []
                     options += ['save'] * 3 if server['saves'] else []
                     # Lean towards sending notes: that is where a lost or partial reply matters.
@@ -3517,7 +3527,7 @@ class IntegrationSQLite(Integration):
                     if cards:
                         options += ['pick', 'type']
                     if noted:
-                        options += ['skip'] * 3
+                        options += ['skip'] * 8
                     if any(c['picked'] and c['note'] for c in cards) and one('[data-review-bulk="no"]').count():
                         options += ['bulk', 'bulkadd']
                     step = rng.choice(options)
@@ -3542,13 +3552,23 @@ class IntegrationSQLite(Integration):
                                                         'no': '[data-part="no"]'}[choice]).focus()
                         hold_focus()
                     elif step == 'confirm':
+                        # The page ignores a click while a save is out; let the screen catch up first so that the click counts.
+                        if page.locator('#v-to-review [data-part="confirm"][aria-disabled="true"]:visible').count() and server['reads']:
+                            route, body, clock = server['reads'].pop(max(range(len(server['reads'])), key=lambda at: server['reads'][at][2]))
+                            route.fulfill(json=body)
+                            settle()
                         found = page.locator('#v-to-review [data-part="confirm"]:visible')
-                        button = found.nth(rng.randrange(found.count()))
-                        box, busy = button.evaluate('''b => [b.closest('article')?.dataset.identity || '',
-                            b.getAttribute('aria-disabled') === 'true']''')
-                        button.dispatch_event('click')
-                        if not busy:
-                            server['unsure'].discard(box)
+                        if not found.count():
+                            step = 'no use-again button left'  # catching up redrew the screen
+                        else:
+                            button = found.nth(rng.randrange(found.count()))
+                            box, busy = button.evaluate('''b => [b.closest('article')?.dataset.identity || '',
+                                b.getAttribute('aria-disabled') === 'true']''')
+                            button.dispatch_event('click')
+                            if not busy and box in server['unsure']:
+                                server['allowed'].add(box)
+                            if busy:
+                                step = 'use-again click ignored'
                     elif step == 'filtered':
                         links = page.locator('#to-review-filtered-jobs a:visible')
                         links.nth(rng.randrange(links.count())).focus()
@@ -3560,6 +3580,7 @@ class IntegrationSQLite(Integration):
                         if not state['cards'][[c['id'] for c in state['cards']].index(target)]['ro']:
                             notes[target] = notes.get(target, '') + char
                             server['unsure'].discard(target)
+                            server['allowed'].discard(target)
                         hold_focus()
                     elif step == 'pick' and target:
                         page.locator(card).locator('.review-check').dispatch_event('click')
@@ -3877,7 +3898,8 @@ class IntegrationSQLite(Integration):
             # Choosing to use it again, or editing it, sends it.
             card('Alpha').get_by_role('button', name='Use this note again').focus()
             page.keyboard.press('Enter')
-            expect(card('Alpha').locator('[data-unsure]')).to_be_hidden()
+            expect(card('Alpha').locator('[data-unsure]')).to_be_visible()  # still unconfirmed, now allowed
+            expect(card('Alpha').get_by_role('button', name='Use this note again')).to_be_hidden()
             expect(own).to_be_focused()
             card('Alpha').get_by_role('button', name='Skip').click()
             save = held('saves')
@@ -3948,6 +3970,47 @@ class IntegrationSQLite(Integration):
             page.evaluate('() => { pcReviewReenter() }')
             expect(card('Bravo')).to_have_count(0)
             expect(items).to_have_count(3)
+            browser.close()
+
+    def test_review_counterexamples_from_review_of_edbd65e_browser(self):
+        # CHQ-109: using a note again does not make it look saved or unsaved; the list heading claims neither.
+        from playwright.sync_api import expect, sync_playwright
+
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, ('Alpha', 'Bravo'))
+            page.locator('#to-review-tab').click()
+            expect(card('Bravo')).to_be_visible()
+            notes, items = page.locator('#to-review-notes'), page.locator('#to-review-notes li')
+
+            # A Skip that committed with its reply lost: the entry may be saved, so the heading does not say it is not.
+            card('Alpha').locator('[name="reason"]').fill('about Alpha')
+            card('Alpha').get_by_role('button', name='Skip').click()
+            state['rows'] = state['rows'][1:]
+            held('saves').abort()
+            expect(notes).to_be_visible()
+            expect(notes.locator('strong')).to_have_text('Notes you typed')
+            expect(items).to_contain_text('Not confirmed, it may already be saved')
+
+            # Using a note again changes what may be sent, not what is known about the earlier save.
+            card('Bravo').locator('[name="reason"]').fill('about Bravo')
+            card('Bravo').get_by_role('button', name='Skip').click()
+            held('saves').abort()
+            card('Bravo').get_by_role('button', name='Use this note again').click()
+            state['down'] = True
+            page.evaluate('() => { pcReviewRefresh() }')
+            expect(page.get_by_role('button', name='Try again')).to_be_visible()
+            expect(items.filter(has_text='about Bravo')).to_contain_text('Not confirmed')
+            state['down'] = False
+            page.get_by_role('button', name='Try again').click()
+            expect(card('Bravo')).to_be_visible()
+            expect(card('Bravo').locator('[data-unsure]')).to_be_visible()
+            expect(card('Bravo').get_by_role('button', name='Use this note again')).to_be_hidden()
+            card('Bravo').get_by_role('button', name='Skip').click()
+            save = held('saves')
+            self.assertEqual(save.request.post_data_json['reason'], 'about Bravo')
+            save.abort()
+            # The permission was used up by that send.
+            expect(card('Bravo').get_by_role('button', name='Use this note again')).to_be_visible()
             browser.close()
 
     def test_posting_review_uses_evidence_titles_and_legacy_source_labels_browser(self):

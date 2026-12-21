@@ -282,9 +282,10 @@ let PC_REVIEW_AGENT='';
    write: counts save replies; a read that was in flight across one is read again.
    saving, shown: one save at a time, and no next answer until the screen shows the last one.
    notice: the last confirmed outcome, kept until a list shows it.
-   unsure: jobs whose note went out without a full confirmation. names: the job and company a note was typed for.
+   unsure: jobs whose note went out without a full confirmation, until a full reply or an edit.
+   allowed: the user chose to send that note again; one send uses it up. names: the job and company a note was typed for.
    drafts, picked, answered: what the user typed, selected and was told, by job, so a redraw keeps it. */
-const PC_REVIEW={read:0,reading:false,write:0,shown:0,saving:false,settled:null,release:null,unsure:new Set(),names:new Map(),order:[],data:null,notice:'',heading:0,
+const PC_REVIEW={read:0,reading:false,write:0,shown:0,saving:false,settled:null,release:null,unsure:new Set(),allowed:new Set(),names:new Map(),order:[],data:null,notice:'',heading:0,
  drafts:new Map(),picked:new Set(),answered:new Map()};
 
 function pcReviewCount(){
@@ -407,7 +408,7 @@ function pcReviewCard(job){
    <button class="btn" type="submit" value="yes" aria-describedby="${heading}" data-part="yes">${job.pending_yes?'Finish adding':'Add to tracker'}</button>
    <button class="btn ghost" type="submit" value="no" aria-describedby="${heading}" data-part="no" ${job.pending_yes?'disabled':''}>Skip</button>
   </form>
-  <p class="review-state-note a" data-unsure ${unsure?'':'hidden'}>Not confirmed: this note may already be saved. Edit it, or choose to use it again, before skipping.
+  <p class="review-state-note a" data-unsure ${unsure?'':'hidden'}><span>Not confirmed: this note may already be saved. Edit it, or choose to use it again, before skipping.</span>
    <button class="btn ghost" type="button" data-part="confirm">Use this note again</button></p>`}
   <p class="review-result" tabindex="-1" data-part="result" ${answer?'':'hidden'}>${view.result}</p>`;
  pcReviewKeys(card,job.identity);
@@ -417,7 +418,11 @@ function pcReviewCard(job){
  check.checked=PC_REVIEW.picked.has(job.identity);
  check.onchange=()=>{if(check.checked)PC_REVIEW.picked.add(job.identity);else PC_REVIEW.picked.delete(job.identity)};
  form.elements.reason.value=PC_REVIEW.drafts.get(job.identity)||'';
- const mark=card.querySelector('[data-unsure]'),trust=()=>{PC_REVIEW.unsure.delete(job.identity);mark.hidden=true};
+ const mark=card.querySelector('[data-unsure]'),trust=()=>{
+  PC_REVIEW.unsure.delete(job.identity);
+  PC_REVIEW.allowed.delete(job.identity);
+  pcReviewNotes();
+ };
  form.elements.reason.oninput=()=>{
   PC_REVIEW.drafts.set(job.identity,form.elements.reason.value);
   PC_REVIEW.names.set(job.identity,`${job.title} at ${job.company}`);
@@ -426,7 +431,8 @@ function pcReviewCard(job){
  mark.querySelector('button').onclick=()=>{
   if(pcReviewBusy())return;
   const held=pcReviewHeld();
-  trust();
+  PC_REVIEW.allowed.add(job.identity);
+  pcReviewNotes();
   pcReviewKeep(held,form.elements.reason);
  };
  // Enter in the note must not pick an answer for the owner.
@@ -446,6 +452,7 @@ function pcReviewCard(job){
 function pcReviewSettle(payload,result){
  if(!payload.reason)return; // Add, bulk Skip, filter and restore carry no note.
  const identity=payload.identities[0];
+ PC_REVIEW.allowed.delete(identity); // the choice to send it again was used by this send
  if(result?.answered!==1)PC_REVIEW.unsure.add(identity);
  else{PC_REVIEW.unsure.delete(identity);PC_REVIEW.drafts.delete(identity)}
  pcReviewNotes();
@@ -459,7 +466,11 @@ function pcReviewNotes(){
   const mark=card.querySelector('[data-unsure]');
   if(!mark)continue;
   open.add(card.dataset.identity);
-  mark.hidden=!PC_REVIEW.unsure.has(card.dataset.identity);
+  const unsure=PC_REVIEW.unsure.has(card.dataset.identity),again=PC_REVIEW.allowed.has(card.dataset.identity);
+  mark.hidden=!unsure;
+  mark.querySelector('button').hidden=again;
+  mark.querySelector('span').textContent=again?'Not confirmed: this note may already be saved. Skip will send it again.':
+   'Not confirmed: this note may already be saved. Edit it, or choose to use it again, before skipping.';
  }
  const box=$('#to-review-notes');
  const kept=Array.from(PC_REVIEW.drafts).filter(([identity,text])=>text.trim()&&!open.has(identity));
@@ -506,7 +517,7 @@ function pcReviewReenter(){
 
 async function pcReviewSave(path,payload,note=''){
  if(pcReviewBusy())return;
- if(payload.reason&&PC_REVIEW.unsure.has(payload.identities[0])){
+ if(payload.reason&&PC_REVIEW.unsure.has(payload.identities[0])&&!PC_REVIEW.allowed.has(payload.identities[0])){
   $('#to-review-status').textContent='Nothing was sent. That note isn’t confirmed: edit it or choose “Use this note again”.';
   return;
  }
