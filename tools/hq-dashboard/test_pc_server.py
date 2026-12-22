@@ -2087,6 +2087,61 @@ try {
             browser.close()
 
 
+class ReviewOwnership(unittest.TestCase):
+    """CHQ-109: one rule owns every change to the To review view after an await.
+
+    Rule: every change to the view (cards, status, notes, selection, locks, focus) and to the state that feeds it
+    (drafts, selection, answered) is made by the owners below. Their callers are pcReviewRefresh, after its
+    newest-read check, and pcReviewSave's confirmed-answer path; nothing else writes after an await."""
+
+    WRITES = ('.textContent', '.innerHTML', '.replaceChildren', '.replaceWith', '.focus(', '.hidden=',
+              '.value=', '.checked=', '.readOnly', '.setAttribute', '.removeAttribute', '.append(', '.remove(',
+              '.open=', '.tabIndex')
+    STATE = re.compile(r'PC_REVIEW\.(drafts|picked|answered|unsure|allowed|names)(\.(set|delete|add|clear)\(|\[)')
+    OWNERS = {'pcReviewDraw', 'pcReviewFailed', 'pcReviewAnswered', 'pcReviewLock', 'pcReviewKeep', 'pcReviewCount',
+              'pcReviewSettle', 'pcReviewNotes'}
+
+    def functions(self):
+        source = (HERE / 'hosted' / 'pc-tools.js').read_text(encoding='utf-8')
+        review = source[source.index('let PC_REVIEW_AGENT'):source.index('/* Floating Settings popup')]
+        found = {m.group(2): m.group(0) for m in re.finditer(r'^(async )?function (\w+)\(.*?\n\}\n', review, re.S | re.M)}
+        return review, found
+
+    def calls(self, body):
+        return set(re.findall(r'\b(pcReview\w+|pcSourceHealth)\(', body))
+
+    def test_nothing_writes_the_review_view_after_an_await_except_the_owners(self):
+        review, bodies = self.functions()
+        asynchronous = {name for name, body in bodies.items() if body.startswith('async ')}
+        self.assertEqual(asynchronous, {'pcReviewSave', 'pcReviewRefresh'})
+        # No direct write after the first await, and the only helpers called after it are the owners.
+        allowed_after = {'pcReviewSave': {'pcReviewSettle', 'pcReviewAnswered', 'pcReviewRefresh', 'pcReviewLock', 'pcReviewBusy'},
+                         'pcReviewRefresh': {'pcReviewDraw', 'pcReviewFailed', 'pcReviewHeld', 'pcReviewLock', 'pcReviewKeep'}}
+        for name in sorted(asynchronous):
+            after = bodies[name].split('await ', 1)[1]
+            for write in self.WRITES:
+                self.assertNotIn(write, after, f'{name} writes {write} after an await')
+            self.assertIsNone(self.STATE.search(after), f'{name} changes drafts, selection or answers after an await')
+            self.assertLessEqual(self.calls(after) - {name}, allowed_after[name], f'{name} calls a non-owner after an await')
+        # Every state change and view write sits only in the owners and the card builder.
+        for name, body in bodies.items():
+            if self.STATE.search(body):
+                self.assertIn(name, {'pcReviewAnswered', 'pcReviewDraw', 'pcReviewCard', 'pcReviewReenter', 'pcReviewSettle'},
+                              f'{name} changes review state')
+        # The owners are called only from where the rule says.
+        callers = {'pcReviewDraw': {'pcReviewRefresh'}, 'pcReviewFailed': {'pcReviewRefresh'},
+                   'pcReviewAnswered': {'pcReviewSave'}, 'pcReviewSettle': {'pcReviewSave'}}
+        for owner, expected in callers.items():
+            found = {name for name, body in bodies.items() if name != owner and owner + '(' in body}
+            self.assertEqual(found, expected, owner)
+        # The newest-read check comes before anything is drawn, and nothing remembers a focus target.
+        refresh = bodies['pcReviewRefresh']
+        self.assertLess(refresh.index('if(load!==PC_REVIEW.read)return'), refresh.index('pcReviewDraw('))
+        self.assertEqual(refresh.count('load!==PC_REVIEW.read'), 2)  # after the read and after waiting for a save
+        self.assertNotIn('from.', review)
+        self.assertNotIn('.focus()', bodies['pcReviewSave'] + bodies['pcReviewRefresh'])
+
+
 class TrackerLauncherDocs(unittest.TestCase):
     def test_plain_launcher_documents_fit_and_star_limitations(self):
         readme = (HERE.parent / 'tracker' / 'README.md').read_text(encoding='utf-8')
@@ -2585,6 +2640,1377 @@ class IntegrationSQLite(Integration):
             notes = drawer.locator('[data-note]')
             expect(notes).not_to_have_value(re.compile(r'Lane: Verify'))
             expect(notes).to_have_value(re.compile(r'Owner note: confirm the schedule\.'))
+            browser.close()
+
+    def test_review_cards_claim_no_more_than_the_list_says_browser(self):
+        """CHQ-109: the list has no location verdict, so a card must not say the job passed or is untracked."""
+        from playwright.sync_api import expect, sync_playwright
+
+        # A job let in on a relocation offer, with its place still unclear, looks exactly like the plain row.
+        rows = [dict(identity=name, title=name, company='Example Company', link='https://example.com/' + name,
+                     place_text='Elsewhereland', posted_on='2026-01-05', found_by='Employer website',
+                     repost_note='', source_link='', pending_yes=False)
+                for name in ('Plain', 'Undated', 'Pending')]
+        rows[1].update(date_confirmed=False, date_note='Date not confirmed by employer')
+        rows[2]['pending_yes'] = True
+        self.serve_tls()
+        with sync_playwright() as p:
+            browser = p.webkit.launch()
+            page = browser.new_page(ignore_https_errors=True)
+            page.route('**/api/to-review', lambda route: route.fulfill(
+                json=dict(jobs=rows, remaining=len(rows), suggestions=[])))
+            page.route('**/api/to-review/answer', lambda route: route.fulfill(json=dict(ok=True, answered=1)))
+            self.browser_login(page)
+            page.locator('#to-review-tab').click()
+            cards = page.locator('#to-review-jobs article')
+            plain, undated, pending = (cards.filter(has_text=name + ' \u00b7') for name in ('Plain', 'Undated', 'Pending'))
+            expect(plain.locator('.chip')).to_have_text('Eligibility not confirmed')
+            expect(undated.locator('.chip')).to_have_text('Needs review')
+            expect(pending.locator('.chip')).to_have_text('Save not finished')
+            for card in (plain, undated, pending):
+                expect(card).to_contain_text('Check location and work authorization in the posting.')
+                expect(card).not_to_contain_text('Passed')
+            expect(plain).to_contain_text('the title matches a role in your profile')
+            expect(pending).not_to_contain_text('the title matches')
+            expect(pending).to_contain_text('It may already be in your tracker.')
+            plain.get_by_role('button', name='Skip').click()
+            expect(plain.locator('.chip')).to_have_text('Skipped')
+            expect(plain.locator('.review-result')).to_contain_text('Skipping adds nothing to your tracker')
+            expect(plain).not_to_contain_text('Not tracked')
+            expect(plain).not_to_contain_text('Not added to your tracker')
+            browser.close()
+
+    def test_review_retry_keeps_focus_and_bulk_skip_leaves_pending_browser(self):
+        """CHQ-109: retry must not drop focus, and one unfinished Add must not block skipping the others."""
+        from playwright.sync_api import expect, sync_playwright
+
+        rows = [dict(identity=name, title=name, company='Example Company', link='https://example.com/' + name,
+                     place_text='Elsewhereland', posted_on='2026-01-05', found_by='Employer website',
+                     repost_note='', source_link='', pending_yes=name == 'Pending')
+                for name in ('Plain', 'Pending')]
+        broken, sent = [False], []
+
+        def listing(route):
+            if broken[0]:
+                route.fulfill(status=503, json=dict(error='Fictional outage.'))
+            else:
+                route.fulfill(json=dict(jobs=rows, remaining=len(rows), suggestions=[]))
+
+        def answer(route):
+            sent.append(route.request.post_data_json)
+            route.fulfill(json=dict(ok=True, answered=len(sent[-1]['identities'])))
+
+        self.serve_tls()
+        with sync_playwright() as p:
+            browser = p.webkit.launch()
+            page = browser.new_page(ignore_https_errors=True)
+            page.route('**/api/to-review', listing)
+            page.route('**/api/to-review/answer', answer)
+            self.browser_login(page)
+            expect(page.locator('#to-review-tab')).to_be_enabled()
+            broken[0] = True
+            page.locator('#to-review-tab').click()
+            retry = page.get_by_role('button', name='Try again')
+            retry.focus()
+            page.keyboard.press('Enter')
+            expect(retry).to_be_focused()
+            broken[0] = False
+            page.keyboard.press('Enter')
+            expect(page.locator('#to-review-jobs article')).to_have_count(2)
+            expect(page.locator('#to-review-status')).to_be_focused()
+
+            cards = page.locator('#to-review-jobs article')
+            plain, pending = (cards.filter(has_text=name + ' ·') for name in ('Plain', 'Pending'))
+            skip = page.locator('[data-review-bulk="no"]')
+            pending.locator('.review-check').check()
+            skip.click()
+            expect(page.locator('#to-review-status')).to_contain_text('Not skipped')
+            self.assertEqual(sent, [])
+            plain.locator('.review-check').check()
+            skip.click()
+            expect(plain.locator('.chip')).to_have_text('Skipped')
+            expect(pending.locator('.chip')).to_have_text('Save not finished')
+            expect(page.locator('#to-review-status')).to_contain_text('Use Finish adding')
+            self.assertEqual([item['identities'] for item in sent], [['Plain']])
+            browser.close()
+
+    def test_review_keeps_exact_link_save_result_and_user_focus_browser(self):
+        """CHQ-109: exact posting URL, a failed reload keeps the save result, and late replies steal nothing."""
+        from playwright.sync_api import expect, sync_playwright
+
+        exact = 'https://EXAMPLE.com:443/jobs/role?ref=Foo#Apply'
+        rows = [dict(identity=name, title=name, company='Example Company', link=exact,
+                     place_text='Elsewhereland', posted_on='2026-01-05', found_by='Employer website',
+                     repost_note='', source_link=exact, pending_yes=False)
+                for name in ('Alpha', 'Bravo')]
+        mode, loads, answers = ['ok'], [], []
+        listed = dict(jobs=rows, remaining=len(rows), suggestions=[])
+
+        def listing(route):
+            if mode[0] == 'hold':
+                loads.append(route)
+            elif mode[0] == 'down':
+                route.fulfill(status=503, json=dict(error='Fictional outage.'))
+            else:
+                route.fulfill(json=listed)
+
+        self.serve_tls()
+        with sync_playwright() as p:
+            browser = p.webkit.launch()
+            page = browser.new_page(ignore_https_errors=True)
+
+            def wait_for(held):
+                for _ in range(100):
+                    if held:
+                        return
+                    page.wait_for_timeout(50)
+                self.fail('request never arrived')
+
+            page.route('**/api/to-review', listing)
+            page.route('**/api/to-review/answer', lambda route: answers.append(route))
+            self.browser_login(page)
+            page.locator('#to-review-tab').click()
+            cards = page.locator('#to-review-jobs article')
+            alpha, bravo = (cards.filter(has_text=name + ' ·') for name in ('Alpha', 'Bravo'))
+            expect(alpha.get_by_role('link', name='Open posting')).to_have_attribute('href', exact)
+            expect(alpha.get_by_role('link', name='Employer website')).to_have_attribute('href', exact)
+
+            # A reply that arrives after the user moved on must not pull focus back.
+            alpha.get_by_role('button', name='Skip').focus()
+            page.keyboard.press('Enter')
+            wait_for(answers)
+            bravo.locator('[name="reason"]').focus()
+            answers.pop().fulfill(json=dict(ok=True, answered=1))
+            expect(alpha.locator('.chip')).to_have_text('Skipped')
+            expect(bravo.locator('[name="reason"]')).to_be_focused()
+
+            # A partial save followed by a failed reload keeps the result, also after retry.
+            page.locator('.seg [data-v="overview"]').click()
+            page.locator('#to-review-tab').click()
+            expect(cards).to_have_count(2)
+            for card in (alpha, bravo):
+                card.locator('.review-check').check()
+            page.locator('[data-review-bulk="no"]').click()
+            wait_for(answers)
+            mode[0] = 'down'
+            answers.pop().fulfill(json=dict(ok=True, answered=1))
+            status = page.locator('#to-review-status')
+            expect(status).to_contain_text('Fictional outage.')
+            expect(status).to_contain_text('1 of 2 answers saved')
+            page.get_by_role('button', name='Try again').click()
+            expect(status).to_contain_text('1 of 2 answers saved')
+            expect(status).to_contain_text('Fictional outage.')
+            mode[0] = 'hold'
+            page.get_by_role('button', name='Try again').click()
+            wait_for(loads)
+            older = loads.pop()
+
+            # A newer load wins over an older one that fails late.
+            mode[0] = 'ok'
+            page.locator('.seg [data-v="overview"]').click()
+            page.locator('#to-review-tab').click()
+            expect(cards).to_have_count(2)
+            older.fulfill(status=503, json=dict(error='Stale outage.'))
+            page.wait_for_timeout(300)
+            expect(cards).to_have_count(2)
+            expect(status).not_to_contain_text('Stale outage.')
+
+            browser.close()
+
+    def test_review_date_warning_survives_every_card_state_browser(self):
+        """CHQ-109: an unconfirmed date stays marked while pending, added or skipped."""
+        from playwright.sync_api import expect, sync_playwright
+
+        # name: (date unconfirmed, pending, button to press, chip before, chip after)
+        table = {
+            'SureNew': (False, False, None, 'Eligibility not confirmed', None),
+            'SureAdded': (False, False, 'Add to tracker', 'Eligibility not confirmed', 'In tracker'),
+            'SureSkipped': (False, False, 'Skip', 'Eligibility not confirmed', 'Skipped'),
+            'SurePending': (False, True, None, 'Save not finished', None),
+            'SureFinished': (False, True, 'Finish adding', 'Save not finished', 'In tracker'),
+            'UnsureNew': (True, False, None, 'Needs review', None),
+            'UnsureAdded': (True, False, 'Add to tracker', 'Needs review', 'In tracker'),
+            'UnsureSkipped': (True, False, 'Skip', 'Needs review', 'Skipped'),
+            'UnsurePending': (True, True, None, 'Save not finished', None),
+            'UnsureFinished': (True, True, 'Finish adding', 'Save not finished', 'In tracker'),
+        }
+        rows = []
+        for name, (unsure, pending, *_) in table.items():
+            row = dict(identity=name, title=name, company='Example Company', link='https://example.com/' + name,
+                       place_text='Elsewhereland', posted_on='2026-01-05', found_by='Example job feed',
+                       repost_note='', source_link='', pending_yes=pending)
+            if unsure:
+                row.update(date_confirmed=False, date_note='Date not confirmed by employer')
+            rows.append(row)
+
+        self.serve_tls()
+        with sync_playwright() as p:
+            browser = p.webkit.launch()
+            page = browser.new_page(ignore_https_errors=True)
+            page.route('**/api/to-review', lambda route: route.fulfill(
+                json=dict(jobs=rows, remaining=len(rows), suggestions=[])))
+            page.route('**/api/to-review/answer', lambda route: route.fulfill(json=dict(ok=True, answered=1)))
+            self.browser_login(page)
+            page.locator('#to-review-tab').click()
+            wrong = []
+            for name, (unsure, pending, button, before, after) in table.items():
+                card = page.locator(f'#to-review-jobs article[data-identity="{name}"]')
+                expect(card.locator('.chip')).to_have_text(before)
+                stages = ['before']
+                for stage in (['before', 'after'] if button else stages):
+                    if stage == 'after':
+                        card.get_by_role('button', name=button).click()
+                        expect(card.locator('.chip')).to_have_text(after)
+                    text = card.inner_text()
+                    if (('Date not confirmed by employer' in text) != unsure
+                            or ('date not confirmed)' in text) != unsure):
+                        wrong.append(f'{name} {stage}')
+                    if stage == 'after' and ('Check location' in text or 'Save not finished' in text):
+                        wrong.append(f'{name} {stage}: open-card wording remains')
+            self.assertEqual(wrong, [])
+            browser.close()
+
+    def review_queue(self, p, names, **extra):
+        """A To review page whose list reads and saves are held or answered by the test."""
+        rows = [dict(identity=name, title=name, company='Example Company', link='https://example.com/' + name,
+                     place_text='Elsewhereland', posted_on='2026-01-05', found_by='Employer website',
+                     repost_note='', source_link='', pending_yes=False, **extra) for name in names]
+        state = dict(rows=rows, hold=False, down=False, reads=[], saves=[])
+
+        def listing(route):
+            if state['hold']:
+                state['reads'].append(route)
+            elif state['down']:
+                route.fulfill(status=503, json=dict(error='Fictional outage.'))
+            else:
+                route.fulfill(json=self.listed(state['rows']))
+
+        self.serve_tls()
+        browser = p.webkit.launch()
+        page = browser.new_page(ignore_https_errors=True)
+        page.route('**/api/to-review', listing)
+        page.route('**/api/to-review/answer', lambda route: state['saves'].append(route))
+        self.browser_login(page)
+
+        def held(kind):
+            for _ in range(100):
+                if state[kind]:
+                    return state[kind].pop(0)
+                page.wait_for_timeout(50)
+            self.fail(kind + ' never arrived')
+
+        def card(name):
+            return page.locator(f'#to-review-jobs article[data-identity="{name}"]')
+
+        return browser, page, state, held, card
+
+    def listed(self, rows):
+        return dict(jobs=rows, remaining=len(rows), suggestions=[],
+                    sources=[dict(state='ok', source='Example board', found=len(rows))])
+
+    def test_review_superseded_requests_touch_nothing_browser(self):
+        """CHQ-109: a late retry or a late post-save reload must not move focus or overwrite newer notes."""
+        from playwright.sync_api import expect, sync_playwright
+
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, ('Alpha', 'Bravo'))
+            expect(page.locator('#to-review-tab')).to_be_enabled()
+            state['down'] = True
+            page.locator('#to-review-tab').click()
+            state.update(down=False, hold=True)
+            page.get_by_role('button', name='Try again').focus()
+            page.keyboard.press('Enter')
+            older = held('reads')
+            state['hold'] = False
+            page.evaluate('() => { pcReviewRefresh() }')
+            note = card('Bravo').locator('[name="reason"]')
+            note.fill('typed in the newer view')
+            older.fulfill(json=self.listed(state['rows']))
+            page.wait_for_timeout(300)
+            expect(note).to_be_focused()
+            expect(note).to_have_value('typed in the newer view')
+
+            # A partial save starts a reload; a newer read overtakes it and the user keeps typing.
+            for name in ('Alpha', 'Bravo'):
+                card(name).locator('.review-check').check()
+            page.locator('[data-review-bulk="no"]').click()
+            save = held('saves')
+            state['hold'] = True
+            save.fulfill(json=dict(ok=True, answered=1))
+            older = held('reads')
+            state['hold'] = False
+            page.evaluate('() => { pcReviewRefresh() }')
+            status = page.locator('#to-review-status')
+            expect(status).to_contain_text('1 of 2 answers saved')
+            note.fill('newer words')
+            older.fulfill(json=self.listed(state['rows']))
+            page.wait_for_timeout(300)
+            expect(note).to_be_focused()
+            expect(note).to_have_value('newer words')
+            expect(status).to_contain_text('1 of 2 answers saved')
+            browser.close()
+
+    def test_review_saves_and_redraws_keep_state_and_focus_browser(self):
+        """CHQ-109: reads that overlap a save cannot revive an answered card; redraws keep the user's place."""
+        from playwright.sync_api import expect, sync_playwright
+
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, ('Alpha', 'Bravo', 'Cara'))
+            page.locator('#to-review-tab').click()
+            expect(card('Cara')).to_be_visible()
+
+            # A redraw keeps the typed note, the cursor, the selection and focus.
+            note = card('Bravo').locator('[name="reason"]')
+            note.fill('keep these words')
+            card('Cara').locator('.review-check').check()
+            expect(page.locator('#to-review-bulk input')).to_have_count(0)  # no shared note for a bulk discard
+            note.focus()
+            page.evaluate('() => { document.activeElement.setSelectionRange(4, 4); return pcReviewRefresh() }')
+            expect(note).to_be_focused()
+            expect(note).to_have_value('keep these words')
+            self.assertEqual(page.evaluate('() => document.activeElement.selectionStart'), 4)
+            expect(card('Cara').locator('.review-check')).to_be_checked()
+
+            summary = page.locator('#to-review-sources summary')
+            summary.focus()
+            page.evaluate('() => { pcReviewRefresh() }')
+            expect(summary).to_be_focused()
+
+            # A redraw during a save offers no second answer.
+            card('Alpha').get_by_role('button', name='Skip').focus()
+            page.keyboard.press('Enter')
+            save = held('saves')
+            page.evaluate('() => { pcReviewRefresh() }')
+            expect(card('Alpha').get_by_role('button', name='Skip')).to_be_focused()
+            expect(card('Alpha').get_by_role('button', name='Skip')).to_have_attribute('aria-disabled', 'true')
+            page.keyboard.press('Enter')
+            page.wait_for_timeout(200)
+            self.assertEqual(state['saves'], [])
+
+            # A read sent before the reply, arriving after it, is read again instead of drawn.
+            state['hold'] = True
+            page.evaluate('() => { pcReviewRefresh() }')
+            stale = held('reads')
+            before = state['rows']
+            state['rows'] = before[1:]  # the server committed the Skip
+            save.fulfill(json=dict(ok=True, answered=1))
+            expect(card('Alpha').locator('.chip')).to_have_text('Skipped')
+            expect(card('Alpha').locator('.review-result')).to_be_focused()
+            state['hold'] = False
+            stale.fulfill(json=self.listed(before))
+            page.wait_for_timeout(300)
+            # The stale read is read again; the list without Alpha keeps its confirmed result in place.
+            expect(page.locator('#to-review-jobs article')).to_have_count(3)
+            expect(card('Alpha').locator('.chip')).to_have_text('Skipped')
+            expect(card('Alpha').locator('.review-result')).to_be_focused()
+            expect(page.locator('#to-review-status')).to_contain_text('1 answer saved.')
+
+            # Focus on the checkbox of the card being answered lands on its result.
+            box = card('Bravo').locator('.review-check')
+            box.check()
+            page.locator('[data-review-bulk="no"]').click()
+            save = held('saves')
+            box.focus()
+            save.fulfill(json=dict(ok=True, answered=2))
+            expect(card('Bravo').locator('.review-result')).to_be_focused()
+
+            # The older of two successful reads cannot replace the newer one.
+            state['hold'] = True
+            page.evaluate('() => { pcReviewRefresh() }')
+            first = held('reads')
+            page.evaluate('() => { pcReviewRefresh() }')
+            second = held('reads')
+            second.fulfill(json=self.listed([]))
+            expect(page.locator('#to-review-jobs article form')).to_have_count(0)
+            first.fulfill(json=self.listed(before))
+            page.wait_for_timeout(300)
+            expect(page.locator('#to-review-jobs article form')).to_have_count(0)
+            browser.close()
+
+    def test_review_shows_eligibility_and_support_as_the_row_says_browser(self):
+        """CHQ-109: the queue words the engine's structured verdict, never judges, and keeps the posting link."""
+        from playwright.sync_api import expect, sync_playwright
+
+        quote = 'Must be authorized to work in <Freedonia> & nearby.'
+        verdict = dict(reason='The posting asks for a permit you have not listed.', evidence=quote)
+        rows = {
+            'Fine': dict(eligibility=dict(outcome='eligible', reason='', evidence='')),
+            'Clear': dict(eligibility=dict(outcome='no_restriction_found', reason='', evidence='')),
+            'Unclear': dict(eligibility=dict(verdict, outcome='needs_review'), queue='home'),
+            'Unlikely': dict(eligibility=dict(verdict, outcome='likely_ineligible'), queue='foreign',
+                             evidence_url='https://example.com/evidence', sponsorship_note='Sponsorship: fictional.',
+                             visa_evidence='We sponsor.', visa_reasons=[['visa', 'We sponsor visas', 'description']],
+                             relocation_status='unknown',
+                             relocation_reasons=[['relocation', 'Moving help', 'description']],
+                             date_confirmed=False, date_note='Date not confirmed by employer'),
+            'Absent': dict(),
+            'Strange': dict(eligibility=dict(outcome='constructor', reason='Never shown', evidence='Never shown')),
+        }
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, rows)
+            for row in state['rows']:
+                row.update(rows[row['identity']])
+            page.locator('#to-review-tab').click()
+            for name in ('Fine', 'Clear'):  # the older `eligible` reads the same
+                expect(card(name).locator('.chip')).to_have_text('No restriction found in the posting')
+            expect(card('Unclear').locator('.chip')).to_have_text('Eligibility needs review')
+            expect(card('Unlikely').locator('.chip')).to_have_text('Needs review')  # the date is unconfirmed too
+            for name in ('Absent', 'Strange'):
+                expect(card(name).locator('.chip')).to_have_text('Eligibility not confirmed')
+                expect(card(name)).not_to_contain_text('Never shown')
+            for text in ('Likely ineligible', verdict['reason'], quote, 'Foreign review', 'Sponsorship: fictional.',
+                         'visa (description) · We sponsor visas',
+                         'Visa or work-permit wording from the posting', 'Relocation wording from the posting',
+                         'Relocation status: unknown',
+                         'relocation (description) · Moving help'):
+                expect(card('Unlikely')).to_contain_text(text)
+            expect(card('Unclear')).to_contain_text('Home review')
+            expect(card('Absent')).not_to_contain_text('Home review')
+            expect(card('Unlikely').get_by_role('link', name='Open posting')).to_have_attribute(
+                'href', 'https://example.com/Unlikely')
+            expect(card('Unlikely').get_by_role('link', name='Open evidence link')).to_have_attribute(
+                'href', 'https://example.com/evidence')
+            for name, button in (('Unlikely', 'Skip'), ('Unclear', 'Add to tracker')):
+                card(name).get_by_role('button', name=button).click()
+                held('saves').fulfill(json=dict(ok=True, answered=1))
+                expect(card(name).locator('.review-result')).to_be_visible()
+                expect(card(name)).to_contain_text(quote)
+            expect(card('Unlikely')).to_contain_text('Likely ineligible')
+            browser.close()
+
+    def test_review_counterexamples_from_review_of_900c1f5_browser(self):
+        # CHQ-109: focus moves only when its control goes away; no answer until the screen shows the last one.
+        from playwright.sync_api import expect, sync_playwright
+
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, ('Alpha', 'Bravo', 'Cara'))
+            filters = [dict(id='f1', kind='title_drop', value='intern', why='Fictional.', state='suggested')]
+            posts = []
+            page.route('**/api/to-review', lambda route: state['reads'].append(route) if state['hold'] else (
+                route.fulfill(status=503, json=dict(error='Fictional outage.')) if state['down'] else
+                route.fulfill(json=dict(self.listed(state['rows']), suggestions=filters))))
+            page.route('**/api/to-review/filter', lambda route: posts.append(route))
+            page.locator('#to-review-tab').click()
+            status, skip = page.locator('#to-review-status'), page.locator('[data-review-bulk="no"]')
+
+            # While a partial save is being re-read, nothing else can be answered and focus stays put.
+            for name in ('Alpha', 'Bravo'):
+                card(name).locator('.review-check').check()
+            skip.focus()
+            page.keyboard.press('Enter')
+            save = held('saves')
+            state['hold'] = True
+            save.fulfill(json=dict(ok=True, answered=1))
+            read = held('reads')
+            state['hold'] = False
+            card('Cara').get_by_role('button', name='Skip').dispatch_event('click')
+            read.fulfill(json=self.listed(state['rows']))
+            expect(status).to_contain_text('1 of 2 answers saved')
+            expect(skip).to_be_focused()
+            self.assertEqual(state['saves'], [])
+
+            # A selection survives the job leaving the list and coming back.
+            rows = state['rows']
+            state['rows'] = rows[1:]
+            page.evaluate('() => { pcReviewRefresh() }')
+            expect(card('Alpha')).to_have_count(0)
+            state['rows'] = rows
+            page.evaluate('() => { pcReviewRefresh() }')
+            expect(card('Alpha').locator('.review-check')).to_be_checked()
+
+            # A filter saved but not yet shown cannot be sent again.
+            approve = page.get_by_role('button', name='Approve')
+            approve.focus()
+            page.keyboard.press('Enter')
+            for _ in range(100):
+                if posts:
+                    break
+                page.wait_for_timeout(50)
+            state['hold'] = True
+            posts.pop().fulfill(json=dict(ok=True))
+            read = held('reads')
+            state['hold'] = False
+            page.keyboard.press('Enter')
+            page.wait_for_timeout(300)
+            self.assertEqual(posts, [])
+            filters[0]['state'] = 'approved'
+            read.fulfill(json=dict(self.listed(rows), suggestions=filters))
+            expect(status).to_contain_text('Filter choice saved.')
+            expect(status).to_be_focused()
+
+            # A focused control hidden with its container is not left on the page body.
+            summary = page.locator('#to-review-filtered summary')
+            summary.focus()
+            state['down'] = True
+            page.evaluate('() => { pcReviewRefresh() }')
+            expect(status).to_be_focused()
+            state['down'] = False
+            page.evaluate('() => { pcReviewRefresh() }')
+            for name in ('Alpha', 'Bravo', 'Cara'):
+                card(name).locator('.review-check').check()
+            skip.click()
+            save = held('saves')
+            page.locator('[data-review-bulk="yes"]').focus()
+            save.fulfill(json=dict(ok=True, answered=3))
+            expect(card('Alpha').locator('.review-result')).to_be_focused()
+
+            # Relocation and visa headings say what the row says, never more.
+            rows[0].update(relocation_status='declined', relocation_reasons=[['REFUSAL', 'No moving help', 'description']],
+                           visa_reasons=[['REFUSAL', 'We cannot sponsor', 'description']])
+            rows[1].update(relocation_status='unknown')
+            page.evaluate('() => { pcReviewRefresh() }')
+            expect(card('Alpha')).to_contain_text('REFUSAL (description) · No moving help')
+            expect(card('Alpha')).to_contain_text('REFUSAL (description) · We cannot sponsor')
+            expect(card('Alpha')).to_contain_text('Relocation status: declined')
+            expect(card('Alpha')).not_to_contain_text('support')
+            expect(card('Bravo')).to_contain_text('Relocation status: unknown')
+            browser.close()
+
+    def test_review_counterexamples_from_review_of_58e922e_browser(self):
+        # CHQ-109: a lost reply is read again, notes stay as sent, headings match the reasons shown.
+        from playwright.sync_api import expect, sync_playwright
+
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, ('Alpha', 'Bravo'))
+            filters = [dict(id='f1', kind='title_drop', value='intern', why='Fictional.', state='suggested')]
+            posts = []
+            page.route('**/api/to-review', lambda route: state['reads'].append(route) if state['hold'] else
+                       route.fulfill(json=dict(self.listed(state['rows']), suggestions=filters)))
+            page.route('**/api/to-review/filter', lambda route: posts.append(route))
+            page.locator('#to-review-tab').click()
+            status = page.locator('#to-review-status')
+
+            # A newer note cannot be typed while the answer is out, so none can be dropped.
+            note = card('Alpha').locator('[name="reason"]')
+            note.fill('first note')
+            card('Alpha').get_by_role('button', name='Skip').click()
+            save = held('saves')
+            self.assertEqual(save.request.post_data_json['reason'], 'first note')
+            expect(note).to_have_attribute('readonly', '')
+            save.fulfill(json=dict(ok=True, answered=1))
+            expect(card('Alpha').locator('.review-result')).to_be_visible()
+
+            # A filter whose reply is lost is not sent again until the list is read.
+            approve = page.get_by_role('button', name='Approve')
+            approve.focus()
+            page.keyboard.press('Enter')
+            for _ in range(100):
+                if posts:
+                    break
+                page.wait_for_timeout(50)
+            state['hold'] = True
+            posts.pop().abort()
+            read = held('reads')
+            state['hold'] = False
+            page.keyboard.press('Enter')
+            page.wait_for_timeout(300)
+            self.assertEqual(posts, [])
+            filters[0]['state'] = 'approved'
+            read.fulfill(json=dict(self.listed(state['rows'][1:]), suggestions=filters))
+            expect(status).to_contain_text('Couldn’t confirm that change')
+            expect(page.get_by_role('button', name='Undo approval')).to_be_visible()
+
+            # Visa wording is listed as sent under a neutral heading, whatever else the row carries.
+            state['rows'][1].update(visa_evidence='We sponsor visas',
+                                    visa_reasons=[['RESTRICTION', 'Must already hold a permit', 'description']])
+            page.evaluate('() => { pcReviewRefresh() }')
+            expect(card('Bravo')).to_contain_text('Visa or work-permit wording from the posting')
+            expect(card('Bravo')).to_contain_text('RESTRICTION (description) · Must already hold a permit')
+            expect(card('Bravo')).not_to_contain_text('support')
+            state['rows'][1]['visa_reasons'] = [['OFFER', 'We sponsor visas', 'description']]
+            page.evaluate('() => { pcReviewRefresh() }')
+            expect(card('Bravo')).to_contain_text('OFFER (description) · We sponsor visas')
+            expect(card('Bravo')).not_to_contain_text('support')
+            browser.close()
+
+    def test_review_random_interleavings_never_let_a_stale_reply_change_the_view_browser(self):
+        # CHQ-109: replay random orders, delays, losses and failures of reads, saves, retries and filter replies
+        # against the real page; after every step no stale reply may change controls, notes, selection or focus.
+        # Rules stated here from the user's side, not from the code: a bulk Skip carries no note; a typed note
+        # is on screen with its job and company until a full reply confirms the request that carried it, whatever
+        # else happens; after a lost or partial reply it says it is not confirmed, and stays so until a full reply
+        # or an edit, whatever else is pressed; no Skip sends it until the user edits it or chooses to use it
+        # again, and that choice is used up by one send; the list's heading never says the notes are unsaved,
+        # since some may be saved already; and every control on screen has its own key.
+        # The page reports which snapshot it drew (the agent status carries the snapshot id), so the model knows
+        # what was really drawn instead of assuming it.
+        import random
+        from playwright.sync_api import sync_playwright
+
+        names = ('Alpha', 'Bravo', 'Cara', 'Dune')  # Dune is an unfinished Add
+        coverage = {}
+        only = [int(n) for n in os.environ.get('CHQ_REVIEW_STRESS_ONLY', '').split(',') if n]
+        # The extra seeds are there so the default run reaches every action (7 Try again, 13 and 14 Undo, 12 and 28 use a note again).
+        seeds = only or sorted({*range(1, int(os.environ.get('CHQ_REVIEW_STRESS_SEEDS', '6')) + 1), 7, 12, 13, 14, 28, 43, 53})
+        for seed in seeds:
+            rng = random.Random(seed)
+            server = dict(live=False, clock=0, committed={}, filter='suggested', restored=False, reads=[], saves=[],
+                          snaps={}, reply_seen=set(), behind=None, floor=0, drawn=0, drawn_seen=0, violations=[],
+                          source='card', unsure=set(), allowed=set())
+            log = []
+
+            def rows():
+                made = [dict(identity=n, title='Analyst' if n in ('Alpha', 'Bravo') else n, company=n + ' Co', link='https://example.com/' + n,
+                             place_text='Elsewhereland', posted_on='2026-01-05', found_by='Employer website',
+                             repost_note='', source_link='', pending_yes=n == 'Dune')
+                        for n in names if n not in server['committed']]
+                if server['restored'] and 'Eve' not in server['committed']:
+                    made.append(dict(made[0], identity='Eve', title='Eve', link='https://example.com/Eve',
+                                     pending_yes=False) if made else dict(
+                        identity='Eve', title='Eve', company='Example Company', link='https://example.com/Eve',
+                        place_text='Elsewhereland', posted_on='2026-01-05', found_by='Employer website',
+                        repost_note='', source_link='', pending_yes=False))
+                return made
+
+            def listing(route):
+                server['clock'] += 1
+                snap = f'snap{server["clock"]}'
+                server['snaps'][snap] = server['clock']
+                suggestions = [] if server['filter'] == 'rejected' else [
+                    dict(id=1, kind='title_drop', value='intern', why='Fictional.', state=server['filter'])]
+                dropped = [] if server['restored'] else [dict(
+                    identity='Eve', title='Eve', company='Example Company', link='https://example.com/Eve',
+                    reason='Out of reach.', fit_check='out_of_reach')]
+                # Rows the search filtered out carry no identity; copies of one posting share their link.
+                dropped = dropped + [dict(title='Twin', company='Example Company', link='https://example.com/Twin',
+                                          reason=why) for why in ('Too senior.', 'Foreign.', 'Foreign.')]
+                body = dict(jobs=rows(), remaining=0, sources=[], suggestions=suggestions, filtered_out=dropped,
+                            agent_status=snap)
+                if server['live']:
+                    server['reads'].append((route, body, server['clock']))
+                else:
+                    route.fulfill(json=body)
+
+            def post(route):
+                server['clock'] += 1
+                if server['saves'] or server['behind'] is not None:
+                    server['violations'].append('a change was sent while another was out or the screen was behind')
+                payload = route.request.post_data_json
+                url = route.request.url
+                source = server['source']
+                # A Skip that carries a note loses its reply more often: that is the case the note rules are for.
+                mode = rng.choice(('ok', 'lost', 'lost', 'lost', 'partial') if payload.get('reason') else ('ok', 'ok', 'lost', 'partial'))
+                if url.endswith('/answer'):
+                    ids = payload['identities']
+                    if payload['choice'] == 'no' and 'Dune' in ids:
+                        server['violations'].append('a Skip was sent that includes an unfinished Add')
+                    if payload['choice'] == 'no' and source == 'card' and ids[0] in server['unsure'] - server['allowed']:
+                        server['violations'].append('a Skip went out while its note was unconfirmed')
+                    if payload['choice'] == 'no':
+                        wanted = '' if source == 'bulk' else notes.get(ids[0], '').strip()
+                        if payload['reason'] != wanted:
+                            server['violations'].append(f'a {source} Skip carried the note {payload["reason"]!r}, not {wanted!r}')
+                    # A partial reply means another tab had already answered one of them.
+                    already = rng.choice(ids) if mode == 'partial' else None
+                    # A lost reply may or may not have reached the database.
+                    for i in ids if mode != 'lost' or rng.random() < 0.3 else ():
+                        server['committed'].setdefault(i, server['clock'] - 0.5 if i == already else server['clock'])
+                    item = ('answer', route, ids, len(ids), server['clock'], source, mode, payload['reason'])
+                elif url.endswith('/filter'):
+                    server['filter'] = dict(approve='approved', undo='suggested', reject='rejected')[payload['action']]
+                    item = ('filter', route, [], 0, server['clock'], source, 'lost' if mode == 'lost' else 'ok', '')
+                else:
+                    server['restored'] = True
+                    item = ('restore', route, [], 0, server['clock'], source, 'lost' if mode == 'lost' else 'ok', '')
+                server['saves'].append(item)
+
+            notes = {}
+
+            self.serve_tls()
+            with sync_playwright() as p:
+                browser = p.webkit.launch()
+                page = browser.new_page(ignore_https_errors=True)
+                page.set_default_timeout(4000)
+                errors = []
+                page.on('pageerror', lambda error: errors.append(str(error)))
+                page.route('**/api/to-review', listing)
+                page.route('**/api/to-review/answer', post)
+                page.route('**/api/to-review/filter', post)
+                page.route('**/api/to-review/restore', post)
+                self.browser_login(page)
+                page.locator('#to-review-tab').click()
+                page.locator('#to-review-jobs article').first.wait_for()
+                page.evaluate('() => { document.querySelector("#to-review-filtered").open = true }')
+                server['live'] = True
+                picked, previous, shown_results = {}, set(), set()
+
+                def view():
+                    return page.evaluate('''() => ({cards: [...document.querySelectorAll('#to-review-jobs article[data-identity]')]
+                        .map(a => ({id: a.dataset.identity, open: !!a.querySelector('form'),
+                            note: a.querySelector('[name=reason]')?.value ?? null,
+                            ro: a.querySelector('[name=reason]')?.readOnly ?? null,
+                            picked: a.querySelector('.review-check')?.checked ?? null,
+                            unsure: !!a.querySelector('[data-unsure]:not([hidden])'),
+                            offer: [...a.querySelectorAll('[data-part="confirm"]')].some(b => b.getClientRects().length)})),
+                        heading: document.querySelector('#to-review-notes strong')?.innerText ?? '',
+                        retry: !!document.querySelector('[data-key="list|retry"]'),
+                        shared: document.querySelectorAll('#to-review-bulk input, #to-review-bulk textarea').length,
+                        entries: [...document.querySelectorAll('#v-to-review li')]
+                            .filter(e => e.getClientRects().length).map(e => e.innerText),
+                        status: document.querySelector('#to-review-status').textContent})''')
+
+                def drawn_clock(state):
+                    found = [server['snaps'][w] for w in state['status'].split() if w in server['snaps']]
+                    return found[0] if found and 'load the review list' not in state['status'] else None
+
+                # What the page drew before the run began is the starting point, not a stale draw.
+                server['drawn'] = server['drawn_seen'] = drawn_clock(view()) or 0
+
+                def settle():
+                    page.wait_for_timeout(40)
+
+                def hold_focus():
+                    page.evaluate('() => { window.__hold(document.activeElement) }')
+
+                # A filtered-out row is known by what it shows, and among look-alikes by its place.
+                page.evaluate('''() => {
+                    window.__row = element => {
+                        const row = element && element.closest('#to-review-filtered-jobs article');
+                        if (!row) return null;
+                        const like = [...row.parentElement.children].filter(other => other.textContent === row.textContent);
+                        return row.textContent + ' #' + like.indexOf(row);
+                    };
+                    window.__hold = element => {
+                        window.__held = element;
+                        window.__heldKey = element.dataset.key || '';
+                        window.__heldRow = window.__row(element);
+                    };
+                }''')
+
+                def check(step):
+                    state = view()
+                    shared = page.evaluate('''() => { const keys = [...document.querySelectorAll('#v-to-review [data-key]')]
+                        .map(e => e.dataset.key); return keys.filter((key, at) => keys.indexOf(key) !== at) }''')
+                    if shared:
+                        server['violations'].append(f'controls share the key {shared[0]!r}')
+                    every = [c['id'] for c in state['cards']]
+                    if len(every) != len(set(every)):
+                        server['violations'].append(f'a job is on screen twice: {every}')
+                    open_now = {c['id'] for c in state['cards'] if c['open']}
+                    present = {c['id'] for c in state['cards']}
+                    for card in state['cards']:
+                        if not card['open']:
+                            continue
+                        if card['id'] in server['reply_seen']:
+                            server['violations'].append(f'{card["id"]} is actionable after its save reply arrived')
+                        if card['note'] != notes.get(card['id'], ''):
+                            server['violations'].append(f'note of {card["id"]} is {card["note"]!r}, typed {notes.get(card["id"], "")!r}')
+                        if card['picked'] != picked.get(card['id'], False):
+                            server['violations'].append(f'selection of {card["id"]} changed')
+                    if state['shared']:
+                        server['violations'].append('there is a shared note for a bulk discard')
+                    on_card = {c['id'] for c in state['cards'] if c['open']}
+                    for who, text in notes.items():
+                        if who in on_card or not text:
+                            continue
+                        title, company = 'Analyst' if who in ('Alpha', 'Bravo') else who, ('Example Company' if who == 'Eve' else who + ' Co')
+                        line = [e for e in state['entries'] if f'“{text}”' in e and company in e and title in e]
+                        if not line:
+                            server['violations'].append(f'the note of {who} is nowhere on screen with its job and company')
+                        elif ('not confirmed' in line[0].lower()) != (who in server['unsure']):
+                            server['violations'].append(f'the note of {who} is wrongly described: {line[0]!r}')
+                    for card in state['cards']:
+                        if card['open'] and card['unsure'] != (card['id'] in server['unsure']):
+                            server['violations'].append(f'the note of {card["id"]} is marked unconfirmed: {card["unsure"]}, expected otherwise')
+                        if card['open'] and card['offer'] != (card['id'] in server['unsure'] - server['allowed']):
+                            server['violations'].append(f'"use this note again" is offered for {card["id"]}: {card["offer"]}, expected otherwise')
+                    if 'not saved' in state['heading'].lower():
+                        server['violations'].append(f'the notes list is headed {state["heading"]!r}, though some may be saved')
+                    for gone in shown_results - present:
+                        server['violations'].append(f'the confirmed result of {gone} left the screen')
+                    shown_results.clear()
+                    shown_results.update(c['id'] for c in state['cards'] if not c['open'])
+                    if not state['retry']:
+                        for gone in previous - present:
+                            if gone not in server['committed'] and gone != 'Eve':
+                                server['violations'].append(f'{gone} left the screen though nothing answered it')
+                    previous.clear()
+                    previous.update(open_now)
+                    clock = drawn_clock(state)
+                    if clock is not None:
+                        if clock < server['drawn']:
+                            server['violations'].append(f'an older snapshot ({clock}) was drawn after a newer one ({server["drawn"]})')
+                        if clock != server['drawn_seen'] and any(r[2] > clock for r in server['reads']):
+                            server['violations'].append(f'snapshot {clock} was drawn while a newer read was still out')
+                        if clock != server['drawn_seen'] and clock < server['floor']:
+                            server['violations'].append(f'a snapshot from before a delivered save reply was drawn ({clock} < {server["floor"]})')
+                        if server['behind'] is not None and clock > server['behind']:
+                            server['behind'] = None
+                        server['drawn'] = max(server['drawn'], clock)
+                        server['drawn_seen'] = clock
+                    focus = page.evaluate('''() => { const h = window.__held, key = window.__heldKey || '',
+                        s = document.querySelector('#v-to-review'), a = document.activeElement;
+                        const alive = !h || (h.isConnected && !h.disabled && !h.closest('[hidden]'));
+                        const owner = key.slice(0, key.lastIndexOf('|'));
+                        const inside = s.contains(a) && a !== s;
+                        const successor = a.id === 'to-review-status' || (a.dataset.key || '') === key ||
+                            (a.dataset.key || '') === owner + '|result' || (!key && (a.dataset.key || '').endsWith('|result'));
+                        const row = window.__heldRow;
+                        const result = {alive, same: !h || a === h, inside, successor,
+                            row: alive || !row || a.id === 'to-review-status' || window.__row(a) === row};
+                        if (!alive) window.__hold(a);
+                        return result }''')
+                    if not focus['row']:
+                        server['violations'].append('focus went to another filtered-out row')
+                    if focus['alive'] and not focus['same']:
+                        server['violations'].append('focus moved off a control that is still there')
+                    if not focus['alive'] and not (focus['inside'] and focus['successor']):
+                        server['violations'].append('focus did not go to the status or that card\'s result')
+                    if errors:
+                        server['violations'].append('page error: ' + errors[-1])
+                    if server['violations']:
+                        self.fail(f'seed {seed} after {step!r}: {server["violations"][0]}\nsteps: {log}')
+
+                def release_read():
+                    route, body, clock = server['reads'].pop(rng.randrange(len(server['reads'])))
+                    if rng.random() < 0.25:
+                        route.fulfill(status=503, json=dict(error='Fictional outage.'))
+                        return 'read fails'
+                    route.fulfill(json=body)
+                    return 'read ok'
+
+                def release_save(force=None):
+                    kind, route, ids, count, clock, source, mode, carried = server['saves'].pop(0)
+                    mode = force or mode
+                    if mode == 'lost':
+                        route.abort()
+                        server['behind'] = clock
+                    elif kind != 'answer':
+                        route.fulfill(json=dict(ok=True))
+                        server['behind'] = clock
+                    else:
+                        answered = len(ids) - (1 if mode == 'partial' else 0)
+                        route.fulfill(json=dict(ok=True, answered=answered))
+                        if mode == 'partial':
+                            server['behind'] = clock
+                        else:
+                            server['reply_seen'].update(ids)
+                            server['behind'] = None
+                            server['floor'] = max(server['floor'], clock)
+                            for i in ids:
+                                picked.pop(i, None)
+                    # A note is used up only by a full reply to the request that carried it; anything less leaves it,
+                    # unconfirmed.
+                    if carried:
+                        server['allowed'].discard(ids[0])
+                        if mode != 'ok':
+                            server['unsure'].add(ids[0])
+                        else:
+                            server['unsure'].discard(ids[0])
+                            notes.pop(ids[0], None)
+                    return f'{kind} {mode}'
+
+                def one(css):
+                    return page.locator(css + ':visible')
+
+                for _ in range(40):
+                    state = view()
+                    cards = [c for c in state['cards'] if c['open']]
+                    options = ['refresh', 'refresh', 'focus', 'type', 'pick']
+                    if page.locator('#to-review-filtered-jobs a:visible').count():
+                        options.append('filtered')
+                    if cards:
+                        options += ['skip', 'skip', 'add']
+                    if one('[data-review-bulk="no"]').count():
+                        options += ['bulk', 'bulkadd']
+                    if state['retry']:
+                        options += ['retry'] * 4  # the failure screen offers little else
+                    for part in ('approve', 'reject', 'undo', 'restore'):
+                        if one(f'[data-part="{part}"]').count():
+                            options.append(part)
+                    if page.locator('#v-to-review [data-part="confirm"]:visible').count() or server['unsure']:
+                        options += ['confirm'] * 4
+                    options += ['read'] * 3 if server['reads'] else []
+                    options += ['save'] * 3 if server['saves'] else []
+                    # Lean towards sending notes: that is where a lost or partial reply matters.
+                    noted = [c for c in cards if c['note']]
+                    if cards:
+                        options += ['pick', 'type']
+                    if noted:
+                        options += ['skip'] * 8
+                    if any(c['picked'] and c['note'] for c in cards) and one('[data-review-bulk="no"]').count():
+                        options += ['bulk', 'bulkadd']
+                    step = rng.choice(options)
+                    target = rng.choice(noted if noted and step == 'skip' else cards)['id'] if cards else None
+                    card = f'#to-review-jobs article[data-identity="{target}"]'
+                    if step == 'refresh':
+                        page.evaluate('() => { pcReviewRefresh() }')
+                    elif step == 'retry':
+                        page.locator('[data-key="list|retry"]').click()
+                        hold_focus()
+                    elif step in ('approve', 'reject', 'undo', 'restore'):
+                        one(f'[data-part="{step}"]').first.dispatch_event('click')
+                    elif step == 'focus':
+                        choice = rng.choice(('note', 'check', 'no', 'bulk', 'status'))
+                        if choice == 'status' or not target and choice in ('note', 'check', 'no'):
+                            page.evaluate('() => { const s = document.querySelector("#to-review-status"); s.tabIndex = -1; s.focus() }')
+                        elif choice == 'bulk':
+                            if one('[data-review-bulk="no"]').count():
+                                one('[data-review-bulk="no"]').focus()
+                        else:
+                            page.locator(card).locator({'note': '[name="reason"]', 'check': '.review-check',
+                                                        'no': '[data-part="no"]'}[choice]).focus()
+                        hold_focus()
+                    elif step == 'confirm':
+                        # The page ignores a click while a save is out; let the screen catch up first so that the click counts.
+                        if page.locator('#v-to-review [data-part="confirm"][aria-disabled="true"]:visible').count() and server['reads']:
+                            route, body, clock = server['reads'].pop(max(range(len(server['reads'])), key=lambda at: server['reads'][at][2]))
+                            route.fulfill(json=body)
+                            settle()
+                        found = page.locator('#v-to-review [data-part="confirm"]:visible')
+                        if not found.count():
+                            step = 'no use-again button left'  # catching up redrew the screen
+                        else:
+                            button = found.nth(rng.randrange(found.count()))
+                            box, busy = button.evaluate('''b => [b.closest('article')?.dataset.identity || '',
+                                b.getAttribute('aria-disabled') === 'true']''')
+                            button.dispatch_event('click')
+                            if not busy and box in server['unsure']:
+                                server['allowed'].add(box)
+                            if busy:
+                                step = 'use-again click ignored'
+                    elif step == 'filtered':
+                        links = page.locator('#to-review-filtered-jobs a:visible')
+                        links.nth(rng.randrange(links.count())).focus()
+                        hold_focus()
+                    elif step == 'type' and target:
+                        page.locator(card).locator('[name="reason"]').focus()
+                        char = rng.choice('xyz')
+                        page.keyboard.type(char)
+                        if not state['cards'][[c['id'] for c in state['cards']].index(target)]['ro']:
+                            notes[target] = notes.get(target, '') + char
+                            server['unsure'].discard(target)
+                            server['allowed'].discard(target)
+                        hold_focus()
+                    elif step == 'pick' and target:
+                        page.locator(card).locator('.review-check').dispatch_event('click')
+                        picked[target] = not picked.get(target, False)
+                    elif step == 'skip' and target:
+                        server['source'] = 'card'
+                        page.locator(card).locator('[data-part="no"]').dispatch_event('click')
+                    elif step == 'add' and target:
+                        server['source'] = 'card'
+                        page.locator(card).locator('[data-part="yes"]').dispatch_event('click')
+                    elif step == 'bulk':
+                        server['source'] = 'bulk'
+                        page.locator('[data-review-bulk="no"]').dispatch_event('click')
+                    elif step == 'bulkadd':
+                        server['source'] = 'bulk'
+                        page.locator('[data-review-bulk="yes"]').dispatch_event('click')
+                    elif step == 'read' and server['reads']:
+                        step = release_read()
+                    elif step == 'save' and server['saves']:
+                        step = release_save()
+                    log.append(step)
+                    coverage[step.split(' (')[0]] = coverage.get(step.split(' (')[0], 0) + 1
+                    settle()
+                    print('STEP', step, view()['status'][:90], dict(floor=server['floor'], behind=server['behind'], drawn=server['drawn']), [(i[0], i[4]) for i in server['saves']], [r[2] for r in server['reads']]) if os.environ.get('CHQ_REVIEW_STRESS_TRACE') else None
+                    check(step)
+                # Drain everything with good replies; the screen must end up matching the server as it is,
+                # with no forced refresh to hide a wrong one.
+                for _ in range(120):
+                    state = view()
+                    if server['saves']:
+                        release_save('ok' if server['saves'][0][0] != 'answer' else 'lost')
+                    elif server['reads']:
+                        route, body, clock = server['reads'].pop(0)
+                        route.fulfill(json=body)
+                    elif state['retry']:
+                        page.locator('[data-key="list|retry"]').click()
+                        hold_focus()  # the click is the user's own focus move
+                    else:
+                        page.wait_for_timeout(100)
+                        if not (server['reads'] or server['saves']):
+                            break
+                    settle()
+                    check('drain')
+                state = view()
+                self.assertFalse(state['retry'], f'seed {seed} ended on the failure screen; steps: {log}')
+                open_now = sorted(c['id'] for c in state['cards'] if c['open'])
+                self.assertEqual(open_now, sorted(n for n in names if n not in server['committed']) +
+                                 (['Eve'] if server['restored'] and 'Eve' not in server['committed'] else []),
+                                 f'seed {seed} ended with a screen that does not match the server; steps: {log}')
+                buttons = page.evaluate('''() => [...document.querySelectorAll('[data-part=approve],[data-part=reject],[data-part=undo],[data-part=restore]')]
+                    .map(b => b.dataset.part)''')
+                expected = {'suggested': ['approve', 'reject'], 'approved': ['undo'], 'rejected': []}[server['filter']]
+                self.assertEqual(sorted(b for b in buttons if b != 'restore'), sorted(expected),
+                                 f'seed {seed}: filter buttons do not match the server; steps: {log}')
+                self.assertEqual('restore' in buttons, not server['restored'], f'seed {seed}: restore button; steps: {log}')
+                browser.close()
+        # A run that never exercised an action proves nothing about it.
+        required = {'skip', 'add', 'bulk', 'approve', 'restore', 'retry', 'refresh', 'type', 'pick',
+                    'read ok', 'read fails', 'answer ok', 'answer lost', 'answer partial', 'filter ok', 'restore ok',
+                    'bulkadd', 'reject', 'undo', 'filtered', 'confirm'}
+        self.assertEqual(required - set(coverage), set(), f'actions never run: {coverage}')
+
+    def test_review_screen_shows_exactly_what_each_row_field_says_browser(self):
+        # CHQ-109: render contract. For every field of the handoff contract the card shows what the row says,
+        # labelled only by the engine's own labels, and nothing the row does not say.
+        from playwright.sync_api import expect, sync_playwright
+
+        visa, moving = 'Visa or work-permit wording from the posting', 'Relocation wording from the posting'
+        # What only a row field may bring onto the card; each must be absent from a card whose row lacks the field.
+        labels = (visa, moving, 'Relocation status:', 'Open evidence link', 'Fit check', 'Search agent',
+                  'date not confirmed', 'Sponsor-token', 'Repost-token', 'Foreign review', 'Home review')
+        each = {
+            'sponsorship_note': (dict(sponsorship_note='Sponsor-token note'), ['Sponsor-token note']),
+            'visa_reasons': (dict(visa_reasons=[['kind-v', 'Visa-excerpt', 'field-v'], ['kind-w', 'Visa-two', 'field-w']]),
+                             ['kind-v (field-v) · Visa-excerpt', 'kind-w (field-w) · Visa-two',
+                              visa]),
+            'visa_evidence': (dict(visa_evidence='Evidence-only visa words'),
+                              ['Evidence-only visa words', visa]),
+            'no_kind': (dict(visa_reasons=[['', 'No-kind excerpt', 'field-x']]), ['No-kind excerpt', visa]),
+            'relocation_reasons': (dict(relocation_reasons=[['kind-r', 'Reloc-excerpt', 'field-r']]),
+                                   ['kind-r (field-r) · Reloc-excerpt', moving]),
+            'relocation_status': (dict(relocation_status='status-token'), ['Relocation status: status-token']),
+            'queue': (dict(queue='foreign'), ['Foreign review']),
+            'evidence_url': (dict(evidence_url='https://example.com/evidence-token'), ['Open evidence link']),
+            'eligibility': (dict(eligibility=dict(outcome='needs_review', reason='Reason-token', evidence='Quote-token')),
+                            ['Eligibility needs review', 'Reason-token', 'Quote-token']),
+            'date': (dict(date_confirmed=False, date_note='Date-token note'), ['Date-token note', 'date not confirmed']),
+            'fit': (dict(fit_check='fit', fit_reason='Fit-token'), ['Fit check', 'Fit-token']),
+            'agent': (dict(agent_reason='Agent-token'), ['Search agent', 'Agent-token']),
+            'repost': (dict(repost_note='Repost-token'), ['Repost-token']),
+            'place_evidence': (dict(place_evidence=[['kind', 'Place-evidence-token', 'field']]), []),
+        }
+        # Wording that would be the queue's own judgment; a row can only bring it in through its own strings.
+        judging = ('support', 'declin', 'offered', 'restrict', 'ineligible', 'refus', 'sponsor')
+        names = ['Bare'] + list(each)
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, names)
+            for row in state['rows']:
+                row['identity'] = 'id-' + row['identity']
+                if row['title'] in each:
+                    row.update(each[row['title']][0])
+            page.locator('#to-review-tab').click()
+            page.locator('#to-review-jobs article').first.wait_for()
+            bare = card('id-Bare').inner_text().lower()
+            for word in ('wording from the posting', 'relocation', 'sponsor', 'home review', 'foreign review',
+                         'supporting source', 'fit check', 'search agent', 'date not confirmed', 'repost'):
+                self.assertNotIn(word, bare, f'a bare row shows {word!r}')
+            for word in judging:
+                self.assertNotIn(word, bare, f'a bare row shows the judging word {word!r}')
+            for name, (update, shown) in each.items():
+                box = card('id-' + name)
+                text = box.inner_text()
+                for part in shown:
+                    self.assertIn(part, text, f'{name}: {part!r} is not shown')
+                own = ' '.join(str(v) for v in update.values()).lower()
+                for label in labels:
+                    if not any(label in part for part in shown) and label.lower() not in own:
+                        self.assertNotIn(label.lower(), text.lower(), f'{name} shows another field\'s {label!r}')
+                for word in judging:
+                    if word in text.lower():
+                        self.assertIn(word, own, f'{name}: the queue added the word {word!r}')
+                self.assertNotIn('Place-evidence-token', text)
+                self.assertNotIn('id-' + name, text)
+            expect(card('id-evidence_url').get_by_role('link', name='Open evidence link')).to_have_attribute(
+                'href', 'https://example.com/evidence-token')
+            expect(card('id-Bare').get_by_role('link', name='Open posting')).to_have_attribute(
+                'href', 'https://example.com/Bare')
+            # The kind label is the engine's: a row with no kind shows no label at all.
+            self.assertNotIn('()', card('id-no_kind').inner_text())
+            self.assertNotIn('field-x', card('id-no_kind').inner_text())
+            browser.close()
+
+    def test_review_counterexamples_from_review_of_2c7294f_browser(self):
+        # CHQ-109: a batch note is used once, a read cannot draw over a save that is out, evidence-only visa text is neutral.
+        from playwright.sync_api import expect, sync_playwright
+
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, ('Alpha', 'Bravo'))
+            page.locator('#to-review-tab').click()
+            expect(card('Bravo')).to_be_visible()
+            bulk = page.locator('[data-review-bulk="no"]')
+
+            # A card's own note is not sent by a bulk Skip, of that job or of another.
+            card('Alpha').locator('[name="reason"]').fill('only about Alpha')
+            card('Alpha').locator('.review-check').check()
+            bulk.click()
+            save = held('saves')
+            self.assertEqual(save.request.post_data_json['reason'], '')
+            save.fulfill(json=dict(ok=True, answered=1))
+            expect(card('Alpha').locator('.review-result')).to_be_visible()
+            card('Bravo').locator('.review-check').check()
+            bulk.click()
+            save = held('saves')
+            self.assertEqual(save.request.post_data_json['reason'], '')
+
+            # A list read that sees the committed answer first cannot remove the card the reply is about to confirm.
+            state['hold'] = True
+            page.evaluate('() => { pcReviewRefresh() }')
+            read = held('reads')
+            state['hold'] = False
+            state['rows'] = state['rows'][2:]
+            read.fulfill(json=self.listed(state['rows']))
+            page.wait_for_timeout(200)
+            save.fulfill(json=dict(ok=True, answered=1))
+            expect(card('Bravo').locator('.chip')).to_have_text('Skipped')
+            expect(card('Bravo').locator('.review-result')).to_be_visible()
+            expect(page.locator('#to-review-status')).to_contain_text('1 answer saved.')
+
+            # Visa evidence with no reasons is shown as sent, without a kind.
+            state['rows'] = [dict(identity='Cara', title='Cara', company='Example Company', link='https://example.com/Cara',
+                                  place_text='Elsewhereland', posted_on='2026-01-05', found_by='Employer website',
+                                  repost_note='', source_link='', pending_yes=False,
+                                  visa_evidence='Must already hold a work permit')]
+            page.evaluate('() => { pcReviewRefresh() }')
+            expect(card('Cara')).to_contain_text('Visa or work-permit wording from the posting')
+            expect(card('Cara')).to_contain_text('Must already hold a work permit')
+            expect(card('Cara')).not_to_contain_text('support')
+            browser.close()
+
+    def test_review_counterexamples_from_review_of_36b6e30_browser(self):
+        # CHQ-109: a bulk Skip sends no note; a full answer never drops an overlapping refresh.
+        from playwright.sync_api import expect, sync_playwright
+
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, ('Alpha', 'Bravo', 'Cara'))
+            page.locator('#to-review-tab').click()
+            expect(card('Cara')).to_be_visible()
+
+            # A partly answered bulk Skip sends no card's note and loses none.
+            for name in ('Bravo', 'Cara'):
+                card(name).locator('[name="reason"]').fill('words for ' + name)
+                card(name).locator('.review-check').check()
+            page.locator('[data-review-bulk="no"]').click()
+            save = held('saves')
+            self.assertEqual(save.request.post_data_json['reason'], '')
+            state['rows'] = [r for r in state['rows'] if r['identity'] == 'Cara']  # Alpha and Bravo are gone
+            save.fulfill(json=dict(ok=True, answered=1))
+            expect(page.locator('#to-review-status')).to_contain_text('1 of 2 answers saved')
+            expect(page.locator('#to-review-notes')).to_contain_text('words for Bravo')
+            expect(card('Cara').locator('[name="reason"]')).to_have_value('words for Cara')
+
+            # A reopen that overlaps a confirmed answer still gets its list: the new job appears, the result stays.
+            state['rows'] = [dict(r) for r in state['rows']] + [dict(
+                identity='Dora', title='Dora', company='Example Company', link='https://example.com/Dora',
+                place_text='Elsewhereland', posted_on='2026-01-05', found_by='Employer website',
+                repost_note='', source_link='', pending_yes=False)]
+            card('Cara').get_by_role('button', name='Skip').click()
+            save = held('saves')
+            state['hold'] = True
+            page.evaluate('() => { pcReviewReenter() }')
+            read = held('reads')
+            state['hold'] = False
+            state['rows'] = [r for r in state['rows'] if r['identity'] != 'Cara']
+            read.fulfill(json=self.listed(state['rows']))
+            page.wait_for_timeout(150)
+            save.fulfill(json=dict(ok=True, answered=1))
+            expect(card('Dora').get_by_role('button', name='Skip')).to_be_visible()
+            expect(card('Cara').locator('.review-result')).to_be_visible()
+            browser.close()
+
+    def test_review_counterexample_from_review_of_6cb880a_browser(self):
+        # CHQ-109: a failed replacement read must not remove a confirmed result; Try again sits above it.
+        from playwright.sync_api import expect, sync_playwright
+
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, ('Alpha', 'Bravo'))
+            page.locator('#to-review-tab').click()
+            expect(card('Bravo')).to_be_visible()
+            card('Alpha').get_by_role('button', name='Skip').click()
+            save = held('saves')
+            state['hold'] = True
+            page.evaluate('() => { pcReviewRefresh() }')
+            held('reads')  # never answered: the next read decides
+            state['hold'] = False
+            state['down'] = True
+            state['rows'] = state['rows'][1:]
+            save.fulfill(json=dict(ok=True, answered=1))
+            expect(card('Alpha').locator('.review-result')).to_be_visible()
+            page.evaluate('() => { pcReviewRefresh() }')
+            expect(page.get_by_role('button', name='Try again')).to_be_visible()
+            expect(card('Alpha').locator('.chip')).to_have_text('Skipped')
+            expect(card('Alpha').locator('.review-result')).to_be_visible()
+            state['down'] = False
+            page.get_by_role('button', name='Try again').click()
+            expect(card('Bravo')).to_be_visible()
+            expect(card('Alpha').locator('.chip')).to_have_text('Skipped')
+            browser.close()
+
+    def test_review_counterexamples_from_review_of_06f54fa_browser(self):
+        # CHQ-109: only a note the request carried is used up; look-alike filtered-out rows keep their own focus.
+        from playwright.sync_api import expect, sync_playwright
+
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, ('Alpha', 'Bravo'))
+            page.locator('#to-review-tab').click()
+            expect(card('Bravo')).to_be_visible()
+            draft = card('Alpha').locator('[name="reason"]')
+            everyone = [dict(r) for r in state['rows']]
+
+            # Add carries no note, so the card's draft is kept.
+            draft.fill('card note')
+            card('Alpha').locator('.review-check').check()
+            page.locator('[data-review-bulk="yes"]').click()
+            save = held('saves')
+            self.assertEqual(save.request.post_data_json['reason'], '')
+            save.fulfill(json=dict(ok=True, answered=1))
+            expect(card('Alpha').locator('.review-result')).to_be_visible()
+            # A later list that carries the job opens it again, with what was typed.
+            state['rows'] = [dict(r) for r in everyone]
+            page.evaluate('() => { pcReviewRefresh() }')
+            expect(draft).to_have_value('card note')
+
+            # A card Skip carries its own draft, which is then used up.
+            card('Alpha').get_by_role('button', name='Skip').click()
+            held('saves').fulfill(json=dict(ok=True, answered=1))
+            expect(card('Alpha').locator('.review-result')).to_be_visible()
+            page.evaluate('() => { pcReviewRefresh() }')
+            expect(draft).to_have_value('')
+
+            # Two filtered-out copies of one posting: a redraw keeps the user on the copy they were on.
+            twins = [dict(title='Twin', company='Example Company', link='https://example.com/Twin', reason=why)
+                     for why in ('Too senior.', 'Foreign.')]
+            page.route('**/api/to-review', lambda route: route.fulfill(
+                json=dict(self.listed(state['rows']), filtered_out=twins)))
+            page.evaluate('() => { pcReviewRefresh() }')
+            expect(page.locator('#to-review-filtered summary')).to_have_text('Filtered out (2)')
+            page.locator('#to-review-filtered summary').click()
+            links = page.locator('#to-review-filtered-jobs article a')
+            links.nth(1).focus()
+            page.evaluate('() => pcReviewRefresh()')
+            expect(links.nth(1)).to_be_focused()
+            browser.close()
+
+    def test_review_counterexample_from_review_of_53d88b9_browser(self):
+        # CHQ-109: a note whose save was not confirmed stays, and is never sent again unasked.
+        from playwright.sync_api import expect, sync_playwright
+
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, ('Alpha', 'Bravo'))
+            page.locator('#to-review-tab').click()
+            expect(card('Bravo')).to_be_visible()
+            own = card('Alpha').locator('[name="reason"]')
+            status = page.locator('#to-review-status')
+
+            own.fill('card words')
+            card('Alpha').get_by_role('button', name='Skip').click()
+            held('saves').abort()
+            expect(card('Alpha').locator('[data-unsure]')).to_be_visible()
+            expect(own).to_have_value('card words')
+            card('Alpha').get_by_role('button', name='Skip').click()
+            expect(status).to_contain_text('isn’t confirmed')
+            page.wait_for_timeout(200)
+            self.assertEqual(state['saves'], [])
+
+            # Choosing to use it again, or editing it, sends it.
+            card('Alpha').get_by_role('button', name='Use this note again').focus()
+            page.keyboard.press('Enter')
+            expect(card('Alpha').locator('[data-unsure]')).to_be_visible()  # still unconfirmed, now allowed
+            expect(card('Alpha').get_by_role('button', name='Use this note again')).to_be_hidden()
+            expect(own).to_be_focused()
+            card('Alpha').get_by_role('button', name='Skip').click()
+            save = held('saves')
+            self.assertEqual(save.request.post_data_json['reason'], 'card words')
+            save.abort()
+            expect(card('Alpha').locator('[data-unsure]')).to_be_visible()
+            own.fill('new words')
+            expect(card('Alpha').locator('[data-unsure]')).to_be_hidden()
+            card('Alpha').get_by_role('button', name='Skip').click()
+            save = held('saves')
+            self.assertEqual(save.request.post_data_json['reason'], 'new words')
+            state['rows'] = state['rows'][1:]
+            save.fulfill(json=dict(ok=True, answered=1))
+            expect(card('Alpha').locator('.review-result')).to_be_visible()
+            expect(page.locator('#to-review-notes')).to_be_hidden()
+            browser.close()
+
+    def test_review_counterexamples_from_review_of_38cf118_browser(self):
+        # CHQ-109: an unsaved or unconfirmed card note stays on screen, named by job and company.
+        from playwright.sync_api import expect, sync_playwright
+
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, ('Alpha', 'Bravo', 'Cara'))
+            state['rows'][0].update(title='Data Analyst', company='Acme')
+            state['rows'][1].update(title='Data Analyst', company='Globex')
+            page.locator('#to-review-tab').click()
+            expect(card('Cara')).to_be_visible()
+            notes, items = page.locator('#to-review-notes'), page.locator('#to-review-notes li')
+            expect(notes).to_be_hidden()
+
+            # A lost reply, then a list that will not load: the words are still there, with job and company.
+            card('Alpha').locator('[name="reason"]').fill('about Acme')
+            card('Cara').locator('[name="reason"]').fill('about Cara')
+            state['down'] = True
+            card('Alpha').get_by_role('button', name='Skip').click()
+            held('saves').abort()
+            expect(page.get_by_role('button', name='Try again')).to_be_visible()
+            expect(items.filter(has_text='about Acme')).to_contain_text('Data Analyst at Acme')
+            expect(items.filter(has_text='about Acme')).to_contain_text('Not confirmed')
+            expect(items.filter(has_text='about Cara')).to_contain_text('Not saved')
+
+            # Alpha's Skip was taken after all; Globex's job of the same title cannot be mistaken for it.
+            state['down'] = False
+            state['rows'] = state['rows'][1:]
+            page.get_by_role('button', name='Try again').click()
+            expect(card('Bravo')).to_be_visible()
+            expect(items).to_have_count(1)
+            expect(items).to_contain_text('Data Analyst at Acme')
+            expect(items).not_to_contain_text('Globex')
+
+            # Add and a bulk Skip send no note, and the unsent words stay in sight.
+            card('Cara').get_by_role('button', name='Add to tracker').click()
+            save = held('saves')
+            self.assertEqual(save.request.post_data_json['reason'], '')
+            save.fulfill(json=dict(ok=True, answered=1))
+            expect(card('Cara').locator('.review-result')).to_be_visible()
+            expect(items.filter(has_text='about Cara')).to_contain_text('Cara at Example Company')
+            card('Bravo').locator('[name="reason"]').fill('about Globex')
+            card('Bravo').locator('.review-check').check()
+            page.locator('[data-review-bulk="no"]').click()
+            save = held('saves')
+            self.assertEqual(save.request.post_data_json['reason'], '')
+            state['rows'] = []
+            save.fulfill(json=dict(ok=True, answered=1))
+            expect(card('Bravo').locator('.review-result')).to_be_visible()
+            expect(items.filter(has_text='about Globex')).to_contain_text('Data Analyst at Globex')
+            expect(items).to_have_count(3)
+            page.evaluate('() => { pcReviewReenter() }')
+            expect(card('Bravo')).to_have_count(0)
+            expect(items).to_have_count(3)
+            browser.close()
+
+    def test_review_counterexamples_from_review_of_edbd65e_browser(self):
+        # CHQ-109: using a note again does not make it look saved or unsaved; the list heading claims neither.
+        from playwright.sync_api import expect, sync_playwright
+
+        with sync_playwright() as p:
+            browser, page, state, held, card = self.review_queue(p, ('Alpha', 'Bravo'))
+            page.locator('#to-review-tab').click()
+            expect(card('Bravo')).to_be_visible()
+            notes, items = page.locator('#to-review-notes'), page.locator('#to-review-notes li')
+
+            # A Skip that committed with its reply lost: the entry may be saved, so the heading does not say it is not.
+            card('Alpha').locator('[name="reason"]').fill('about Alpha')
+            card('Alpha').get_by_role('button', name='Skip').click()
+            state['rows'] = state['rows'][1:]
+            held('saves').abort()
+            expect(notes).to_be_visible()
+            expect(notes.locator('strong')).to_have_text('Notes you typed')
+            expect(items).to_contain_text('Not confirmed, it may already be saved')
+
+            # Using a note again changes what may be sent, not what is known about the earlier save.
+            card('Bravo').locator('[name="reason"]').fill('about Bravo')
+            card('Bravo').get_by_role('button', name='Skip').click()
+            held('saves').abort()
+            card('Bravo').get_by_role('button', name='Use this note again').click()
+            state['down'] = True
+            page.evaluate('() => { pcReviewRefresh() }')
+            expect(page.get_by_role('button', name='Try again')).to_be_visible()
+            expect(items.filter(has_text='about Bravo')).to_contain_text('Not confirmed')
+            state['down'] = False
+            page.get_by_role('button', name='Try again').click()
+            expect(card('Bravo')).to_be_visible()
+            expect(card('Bravo').locator('[data-unsure]')).to_be_visible()
+            expect(card('Bravo').get_by_role('button', name='Use this note again')).to_be_hidden()
+            card('Bravo').get_by_role('button', name='Skip').click()
+            save = held('saves')
+            self.assertEqual(save.request.post_data_json['reason'], 'about Bravo')
+            save.abort()
+            # The permission was used up by that send.
+            expect(card('Bravo').get_by_role('button', name='Use this note again')).to_be_visible()
             browser.close()
 
     def test_posting_review_uses_evidence_titles_and_legacy_source_labels_browser(self):

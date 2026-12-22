@@ -35,6 +35,19 @@
 .review-posting{border-top:1px solid var(--line);padding:16px 0;overflow-wrap:anywhere}
 .review-actions{display:flex;flex-wrap:wrap;align-items:end;gap:8px}
 .review-actions label{display:grid;gap:4px;flex:1 1 220px;min-width:0}
+.review-posting p{margin:6px 0}
+.review-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.review-head h2{margin:0;min-width:0}
+.review-state-note.a{color:var(--amber-ink)}
+.review-why{margin:8px 0;padding-left:18px;color:var(--ink2);max-width:80ch}
+.review-select{display:inline-flex;align-items:center;gap:8px;min-height:44px}
+.review-result{font-weight:600}
+.review-eligibility blockquote{margin:4px 0;padding-left:10px;border-left:3px solid var(--line);color:var(--ink2);max-width:80ch}
+.review-wording{margin:4px 0;padding-left:18px;max-width:80ch}
+.review-links{display:flex;flex-wrap:wrap;gap:4px 16px}
+.review-actions [aria-disabled="true"],#v-to-review button[aria-disabled="true"]{opacity:.55;cursor:default}
+.review-actions .btn{justify-content:center}
+@media (max-width:560px){.review-actions .btn{flex:1 1 140px;min-height:44px}}
 
 /* Live company-board search */
 .pc-search-help{margin:-6px 0 0;font-size:12px;line-height:1.5;color:var(--mute)}
